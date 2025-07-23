@@ -162,6 +162,7 @@ The MCP server provides the following tools for interacting with Figma:
 
 - `move_node` - Move a node to a new position
 - `resize_node` - Resize a node with new dimensions
+- `reparent_node` - Move a node to a new parent container with optional index position
 - `delete_node` - Delete a node
 - `delete_multiple_nodes` - Delete multiple nodes at once efficiently
 - `clone_node` - Create a copy of an existing node with optional position offset

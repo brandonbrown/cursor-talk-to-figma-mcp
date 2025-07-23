@@ -1,0 +1,17 @@
+{
+	"servers": {
+		"Figma Dev Mode MCP": {
+			"type": "http",
+			"url": "http://127.0.0.1:3845/sse"
+		},
+		"TalkToFigma": {
+			"command": "bun",
+			"args": [
+				"run",
+				"/path/to/your/fork/cursor-talk-to-figma-mcp/dist/server.js"
+			],
+			"type": "stdio"
+		}
+	},
+	"inputs": []
+}

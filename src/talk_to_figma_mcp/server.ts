@@ -787,6 +787,44 @@ server.tool(
   }
 );
 
+// Reparent Node Tool
+server.tool(
+  "reparent_node",
+  "Move a node to a new parent in Figma",
+  {
+    nodeId: z.string().describe("The ID of the node to reparent"),
+    newParentId: z.string().describe("The ID of the new parent node"),
+    index: z.number().optional().describe("Optional index position within the new parent")
+  },
+  async ({ nodeId, newParentId, index }: any) => {
+    try {
+      const result = await sendCommandToFigma("reparent_node", {
+        nodeId,
+        newParentId,
+        index
+      });
+      const typedResult = result as { name: string; newParentName: string };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Reparented node "${typedResult.name}" to new parent "${typedResult.newParentName}"${index !== undefined ? ` at index ${index}` : ''}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error reparenting node: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
 // Delete Node Tool
 server.tool(
   "delete_node",
@@ -987,6 +1025,35 @@ server.tool(
               }`,
           },
         ],
+      };
+    }
+  }
+);
+
+// Get Team Components Tool (Plugin-based)
+server.tool(
+  "get_team_components_plugin",
+  "Get team components using plugin API (returns instructional message)",
+  {},
+  async () => {
+    try {
+      const result = await sendCommandToFigma("get_team_components");
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(result, null, 2)
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error getting team components: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
       };
     }
   }
@@ -1319,6 +1386,266 @@ server.tool(
   }
 );
 
+// Set Component Properties Tool
+server.tool(
+  "set_component_properties",
+  "Set properties of a component instance in Figma",
+  {
+    nodeId: z.string().describe("The ID of the component instance to modify"),
+    properties: z.record(z.any()).describe("Object containing property name-value pairs to set"),
+  },
+  async ({ nodeId, properties }: any) => {
+    try {
+      const result = await sendCommandToFigma("set_component_properties", {
+        nodeId,
+        properties,
+      });
+      const typedResult = result as { name: string; propertiesSet: number };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Set ${typedResult.propertiesSet} properties on component instance "${typedResult.name}"`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error setting component properties: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+      };
+    }
+  }
+);
+
+// Get Component Properties Tool
+server.tool(
+  "get_component_properties",
+  "Get properties of a component instance in Figma",
+  {
+    nodeId: z.string().describe("The ID of the component instance to inspect"),
+  },
+  async ({ nodeId }: any) => {
+    try {
+      const result = await sendCommandToFigma("get_component_properties", {
+        nodeId,
+      });
+      const typedResult = result as { 
+        name: string; 
+        componentProperties: Record<string, any>; 
+        mainComponent: { name: string; id: string } | null;
+      };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Component instance "${typedResult.name}" properties:\n${JSON.stringify(typedResult.componentProperties, null, 2)}\nMain component: ${typedResult.mainComponent?.name || "Unknown"}`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error getting component properties: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+      };
+    }
+  }
+);
+
+// Set Component Variant Tool
+server.tool(
+  "set_component_variant",
+  "Switch a component instance to a different variant",
+  {
+    nodeId: z.string().describe("The ID of the component instance to modify"),
+    variantProperties: z.record(z.string()).describe("Object containing variant property name-value pairs"),
+  },
+  async ({ nodeId, variantProperties }: any) => {
+    try {
+      const result = await sendCommandToFigma("set_component_variant", {
+        nodeId,
+        variantProperties,
+      });
+      const typedResult = result as { name: string; variantSet: boolean };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${typedResult.variantSet ? 'Successfully switched' : 'Failed to switch'} variant for component instance "${typedResult.name}"`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error setting component variant: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+      };
+    }
+  }
+);
+
+// Get Team Components Tool
+server.tool(
+  "get_team_components",
+  "Get components from a team library using Figma REST API",
+  {
+    teamId: z.string().describe("The ID of the team to get components from"),
+    figmaToken: z.string().describe("Figma personal access token for authentication"),
+    componentName: z.string().optional().describe("Optional filter to search for specific component by name (case-insensitive partial match)"),
+    limit: z.number().optional().default(50).describe("Maximum number of components to return (default: 50)"),
+  },
+  async ({ teamId, figmaToken, componentName, limit }: any) => {
+    try {
+      const response = await fetch(`https://api.figma.com/v1/teams/${teamId}/components`, {
+        method: 'GET',
+        headers: {
+          'X-FIGMA-TOKEN': figmaToken,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Figma API error: ${response.status} ${response.statusText}`);
+      }
+
+      const data = await response.json() as any;
+      let components = data.meta?.components || [];
+      
+      // Filter by component name if provided
+      if (componentName) {
+        const searchTerm = componentName.toLowerCase();
+        components = components.filter((component: any) => 
+          component.name?.toLowerCase().includes(searchTerm) ||
+          component.description?.toLowerCase().includes(searchTerm)
+        );
+      }
+      
+      // Limit results to prevent token overflow
+      const limitedComponents = components.slice(0, limit || 50);
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: componentName 
+              ? `Found ${limitedComponents.length} components matching "${componentName}" (showing first ${limit || 50}):\n${JSON.stringify(limitedComponents, null, 2)}`
+              : `Found ${limitedComponents.length} team components (showing first ${limit || 50}):\n${JSON.stringify(limitedComponents, null, 2)}`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error getting team components: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+      };
+    }
+  }
+);
+
+// Search Team Components Tool (optimized for large design systems)
+server.tool(
+  "search_team_components",
+  "Search for specific components in a team library by name - optimized for large design systems",
+  {
+    teamId: z.string().describe("The ID of the team to get components from"),
+    figmaToken: z.string().describe("Figma personal access token for authentication"),
+    componentName: z.string().describe("Name of the component to search for (e.g., 'button', 'input', 'card')"),
+    exactMatch: z.boolean().optional().default(false).describe("If true, searches for exact name match; if false, searches for partial match (default: false)"),
+    includeVariants: z.boolean().optional().default(true).describe("Whether to include component variants in results (default: true)"),
+  },
+  async ({ teamId, figmaToken, componentName, exactMatch, includeVariants }: any) => {
+    try {
+      const response = await fetch(`https://api.figma.com/v1/teams/${teamId}/components`, {
+        method: 'GET',
+        headers: {
+          'X-FIGMA-TOKEN': figmaToken,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Figma API error: ${response.status} ${response.statusText}`);
+      }
+
+      const data = await response.json() as any;
+      const allComponents = data.meta?.components || [];
+      
+      // Filter components based on search criteria
+      const searchTerm = componentName.toLowerCase();
+      const filteredComponents = allComponents.filter((component: any) => {
+        const componentName = (component.name || '').toLowerCase();
+        const componentDescription = (component.description || '').toLowerCase();
+        
+        if (exactMatch) {
+          return componentName === searchTerm;
+        } else {
+          return componentName.includes(searchTerm) || 
+                 componentDescription.includes(searchTerm) ||
+                 componentName.replace(/[^a-z0-9]/g, '').includes(searchTerm.replace(/[^a-z0-9]/g, ''));
+        }
+      });
+      
+      // Sort by relevance (exact matches first, then partial matches)
+      const sortedComponents = filteredComponents.sort((a: any, b: any) => {
+        const aName = (a.name || '').toLowerCase();
+        const bName = (b.name || '').toLowerCase();
+        
+        // Exact matches first
+        if (aName === searchTerm && bName !== searchTerm) return -1;
+        if (bName === searchTerm && aName !== searchTerm) return 1;
+        
+        // Then by name length (shorter names first for partial matches)
+        return aName.length - bName.length;
+      });
+      
+      // Return only essential fields to minimize token usage
+      const optimizedResults = sortedComponents.slice(0, 10).map((component: any) => ({
+        key: component.key,
+        name: component.name,
+        description: component.description,
+        node_id: component.node_id,
+        file_key: component.file_key,
+        containing_frame: component.containing_frame,
+        created_at: component.created_at,
+        updated_at: component.updated_at
+      }));
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Found ${optimizedResults.length} components matching "${componentName}":\n${JSON.stringify(optimizedResults, null, 2)}\n\nTo insert a component, use the create_component_instance tool with the 'key' field.`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error searching team components: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+      };
+    }
+  }
+);
 
 // Set Corner Radius Tool
 server.tool(
@@ -2551,10 +2878,12 @@ type FigmaCommand =
   | "set_stroke_color"
   | "move_node"
   | "resize_node"
+  | "reparent_node"
   | "delete_node"
   | "delete_multiple_nodes"
   | "get_styles"
   | "get_local_components"
+  | "get_team_components"
   | "create_component_instance"
   | "get_instance_overrides"
   | "set_instance_overrides"
@@ -2576,7 +2905,10 @@ type FigmaCommand =
   | "set_item_spacing"
   | "get_reactions"
   | "set_default_connector"
-  | "create_connections";
+  | "create_connections"
+  | "set_component_properties"
+  | "get_component_properties"
+  | "set_component_variant";
 
 type CommandParams = {
   get_document_info: Record<string, never>;
@@ -2636,6 +2968,11 @@ type CommandParams = {
     nodeId: string;
     width: number;
     height: number;
+  };
+  reparent_node: {
+    nodeId: string;
+    newParentId: string;
+    index?: number;
   };
   delete_node: {
     nodeId: string;
@@ -2719,7 +3056,17 @@ type CommandParams = {
       text?: string;
     }>;
   };
-
+  set_component_properties: {
+    nodeId: string;
+    properties: Record<string, any>;
+  };
+  get_component_properties: {
+    nodeId: string;
+  };
+  set_component_variant: {
+    nodeId: string;
+    variantProperties: Record<string, string>;
+  };
 };
 
 

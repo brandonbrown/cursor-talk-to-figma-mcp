@@ -135,6 +135,8 @@ async function handleCommand(command, params) {
       return await moveNode(params);
     case "resize_node":
       return await resizeNode(params);
+    case "reparent_node":
+      return await reparentNode(params);
     case "delete_node":
       return await deleteNode(params);
     case "delete_multiple_nodes":
@@ -143,10 +145,16 @@ async function handleCommand(command, params) {
       return await getStyles();
     case "get_local_components":
       return await getLocalComponents();
-    // case "get_team_components":
-    //   return await getTeamComponents();
+    case "get_team_components":
+      return await getTeamComponents();
     case "create_component_instance":
       return await createComponentInstance(params);
+    case "set_component_properties":
+      return await setComponentProperties(params);
+    case "get_component_properties":
+      return await getComponentProperties(params);
+    case "set_component_variant":
+      return await setComponentVariant(params);
     case "export_node_as_image":
       return await exportNodeAsImage(params);
     case "set_corner_radius":
@@ -1064,6 +1072,50 @@ async function resizeNode(params) {
   };
 }
 
+async function reparentNode(params) {
+  const { nodeId, newParentId, index } = params || {};
+
+  if (!nodeId) {
+    throw new Error("Missing nodeId parameter");
+  }
+
+  if (!newParentId) {
+    throw new Error("Missing newParentId parameter");
+  }
+
+  const node = await figma.getNodeByIdAsync(nodeId);
+  if (!node) {
+    throw new Error(`Node not found with ID: ${nodeId}`);
+  }
+
+  const newParent = await figma.getNodeByIdAsync(newParentId);
+  if (!newParent) {
+    throw new Error(`New parent node not found with ID: ${newParentId}`);
+  }
+
+  if (!("children" in newParent)) {
+    throw new Error(`New parent node does not support children: ${newParentId}`);
+  }
+
+  // Store the node name and new parent name for return
+  const nodeName = node.name;
+  const newParentName = newParent.name;
+
+  // Remove the node from its current parent and add to new parent
+  if (index !== undefined) {
+    newParent.insertChild(index, node);
+  } else {
+    newParent.appendChild(node);
+  }
+
+  return {
+    name: nodeName,
+    newParentName: newParentName,
+    id: node.id,
+    newParentId: newParent.id
+  };
+}
+
 async function deleteNode(params) {
   const { nodeId } = params || {};
 
@@ -1140,24 +1192,20 @@ async function getLocalComponents() {
   };
 }
 
-// async function getTeamComponents() {
-//   try {
-//     const teamComponents =
-//       await figma.teamLibrary.getAvailableComponentsAsync();
-
-//     return {
-//       count: teamComponents.length,
-//       components: teamComponents.map((component) => ({
-//         key: component.key,
-//         name: component.name,
-//         description: component.description,
-//         libraryName: component.libraryName,
-//       })),
-//     };
-//   } catch (error) {
-//     throw new Error(`Error getting team components: ${error.message}`);
-//   }
-// }
+async function getTeamComponents() {
+  try {
+    // Note: The getAvailableComponentsAsync method doesn't exist in the current Figma API
+    // This function now returns a message directing users to use the REST API version
+    return {
+      count: 0,
+      components: [],
+      message: "Team component discovery requires the REST API. Use the get_team_components tool with your team ID and Figma token.",
+      instructions: "1. Get your team ID from the URL when viewing your team page. 2. Generate a personal access token from Figma account settings. 3. Use the get_team_components tool with these parameters."
+    };
+  } catch (error) {
+    throw new Error(`Error getting team components: ${error.message}`);
+  }
+}
 
 async function createComponentInstance(params) {
   const { componentKey, x = 0, y = 0 } = params || {};
@@ -1186,6 +1234,107 @@ async function createComponentInstance(params) {
     };
   } catch (error) {
     throw new Error(`Error creating component instance: ${error.message}`);
+  }
+}
+
+async function setComponentProperties(params) {
+  const { nodeId, properties } = params || {};
+
+  if (!nodeId) {
+    throw new Error("Missing nodeId parameter");
+  }
+
+  if (!properties || typeof properties !== 'object') {
+    throw new Error("Missing or invalid properties parameter");
+  }
+
+  try {
+    const node = await figma.getNodeByIdAsync(nodeId);
+    if (!node) {
+      throw new Error(`Node not found with ID: ${nodeId}`);
+    }
+
+    if (node.type !== 'INSTANCE') {
+      throw new Error(`Node is not a component instance: ${nodeId}`);
+    }
+
+    const propertiesSet = Object.keys(properties).length;
+    node.setProperties(properties);
+
+    return {
+      name: node.name,
+      propertiesSet: propertiesSet,
+      success: true
+    };
+  } catch (error) {
+    throw new Error(`Error setting component properties: ${error.message}`);
+  }
+}
+
+async function getComponentProperties(params) {
+  const { nodeId } = params || {};
+
+  if (!nodeId) {
+    throw new Error("Missing nodeId parameter");
+  }
+
+  try {
+    const node = await figma.getNodeByIdAsync(nodeId);
+    if (!node) {
+      throw new Error(`Node not found with ID: ${nodeId}`);
+    }
+
+    if (node.type !== 'INSTANCE') {
+      throw new Error(`Node is not a component instance: ${nodeId}`);
+    }
+
+    const mainComponent = node.mainComponent;
+    
+    return {
+      name: node.name,
+      componentProperties: node.componentProperties || {},
+      mainComponent: mainComponent ? {
+        id: mainComponent.id,
+        name: mainComponent.name
+      } : null,
+      success: true
+    };
+  } catch (error) {
+    throw new Error(`Error getting component properties: ${error.message}`);
+  }
+}
+
+async function setComponentVariant(params) {
+  const { nodeId, variantProperties } = params || {};
+
+  if (!nodeId) {
+    throw new Error("Missing nodeId parameter");
+  }
+
+  if (!variantProperties || typeof variantProperties !== 'object') {
+    throw new Error("Missing or invalid variantProperties parameter");
+  }
+
+  try {
+    const node = await figma.getNodeByIdAsync(nodeId);
+    if (!node) {
+      throw new Error(`Node not found with ID: ${nodeId}`);
+    }
+
+    if (node.type !== 'INSTANCE') {
+      throw new Error(`Node is not a component instance: ${nodeId}`);
+    }
+
+    // Set variant properties using setProperties
+    node.setProperties(variantProperties);
+
+    return {
+      name: node.name,
+      variantSet: true,
+      success: true
+    };
+  } catch (error) {
+    throw new Error(`Error setting component variant: ${error.message}`);
   }
 }
 
