@@ -237,6 +237,22 @@ async function handleCommand(command, params) {
       return await setDefaultConnector(params);
     case "create_connections":
       return await createConnections(params);
+    case "create_prototype_flow":
+      return await createPrototypeFlow(params);
+    case "create_prototype_hotspots":
+      return await createPrototypeHotspots(params);
+    case "auto_link_screens":
+      return await autoLinkScreens(params);
+    case "batch_create_screens":
+      return await batchCreateScreens(params);
+    case "diagnose_document_access":
+      return await diagnoseDocumentAccess(params);
+    case "clear_all_prototype_reactions":
+      return await clearAllPrototypeReactions(params);
+    case "manage_node_reactions":
+      return await manageNodeReactions(params);
+    case "debug_prototype_hotspots":
+      return await debugPrototypeHotspots(params);
     default:
       throw new Error(`Unknown command: ${command}`);
   }
@@ -4061,4 +4077,987 @@ async function createConnections(params) {
     count: results.length,
     connections: results
   };
+}
+
+// Helper function to create reactions with the correct API format
+function createReaction(config) {
+  // Handle INSTANT transition by setting transition to null
+  let transition = null;
+  
+  if (config.transition && config.transition !== "INSTANT") {
+    transition = {
+      type: config.transition,
+      duration: config.duration || 300,
+      easing: {
+        type: config.easing || "EASE_OUT"
+      }
+    };
+  } else if (!config.transition || config.transition === "INSTANT") {
+    // For INSTANT transitions or no transition specified, set to null
+    transition = null;
+  }
+  
+  return {
+    trigger: {
+      type: config.trigger || "ON_CLICK"
+    },
+    actions: [{
+      type: "NODE",
+      destinationId: config.destinationId,
+      navigation: "NAVIGATE",
+      transition: transition
+    }]
+  };
+}
+
+// Quick Prototype Flow Creation
+async function createPrototypeFlow(params) {
+  const { connections, clearExisting } = params || {};
+  
+  if (!connections || !Array.isArray(connections)) {
+    throw new Error('Connections array is required');
+  }
+  
+  const results = [];
+  
+  try {
+    // Check if we have access to modify nodes
+    try {
+      const testAccess = figma.currentPage.children.length >= 0;
+      console.log('Document access check passed');
+    } catch (error) {
+      throw new Error(`Document access restricted. Please ensure the plugin has proper permissions. Error: ${error.message}`);
+    }
+    
+    // Clear existing reactions if requested
+    if (clearExisting) {
+      console.log('Clearing existing reactions from all nodes on current page...');
+      
+      try {
+        // Find all nodes that can have reactions
+        const nodesWithReactions = figma.currentPage.findAll(node => 
+          'reactions' in node && 
+          (node.type === "FRAME" || 
+           node.type === "COMPONENT" || 
+           node.type === "INSTANCE" ||
+           node.type === "RECTANGLE" ||
+           node.type === "TEXT" ||
+           node.type === "GROUP" ||
+           node.type === "ELLIPSE" ||
+           node.type === "POLYGON" ||
+           node.type === "STAR" ||
+           node.type === "VECTOR")
+        );
+        
+        console.log(`Found ${nodesWithReactions.length} nodes with reaction capability`);
+        
+        let clearedCount = 0;
+        for (const node of nodesWithReactions) {
+          try {
+            const existingReactions = node.reactions || [];
+            if (existingReactions.length > 0) {
+              node.reactions = [];
+              clearedCount++;
+              console.log(`Cleared ${existingReactions.length} reactions from node ${node.id} (${node.name})`);
+            }
+          } catch (error) {
+            console.log(`Could not clear reactions for node ${node.id}: ${error.message}`);
+          }
+        }
+        
+        console.log(`Successfully cleared reactions from ${clearedCount} nodes`);
+        
+      } catch (error) {
+        console.log(`Error during clearExisting operation: ${error.message}`);
+        // Fallback to only clearing nodes in the connections array
+        console.log('Falling back to clearing only connection source nodes...');
+        for (const connection of connections) {
+          try {
+            const fromNode = await figma.getNodeByIdAsync(connection.fromNodeId);
+            if (fromNode && 'reactions' in fromNode) {
+              const existingCount = (fromNode.reactions || []).length;
+              fromNode.reactions = [];
+              console.log(`Cleared ${existingCount} reactions from connection source node ${connection.fromNodeId}`);
+            }
+          } catch (error) {
+            console.log(`Could not clear reactions for node ${connection.fromNodeId}: ${error.message}`);
+          }
+        }
+      }
+    }
+    
+    // Create each prototype connection
+    for (const connection of connections) {
+      try {
+        const fromNode = await figma.getNodeByIdAsync(connection.fromNodeId);
+        const toNode = await figma.getNodeByIdAsync(connection.toNodeId);
+        
+        if (!fromNode) {
+          throw new Error(`Source node not found: ${connection.fromNodeId}`);
+        }
+        if (!toNode) {
+          throw new Error(`Target node not found: ${connection.toNodeId}`);
+        }
+        
+        // Check if source node supports reactions
+        if (!('reactions' in fromNode)) {
+          throw new Error(`Source node ${connection.fromNodeId} does not support reactions. Node type: ${fromNode.type}`);
+        }
+        
+        // Validate that we can modify this node
+        try {
+          const testReactions = fromNode.reactions;
+          console.log(`Node ${connection.fromNodeId} has ${testReactions ? testReactions.length : 0} existing reactions`);
+        } catch (error) {
+          throw new Error(`Cannot access reactions for node ${connection.fromNodeId}. This may be due to insufficient permissions or the node being in a restricted context.`);
+        }
+        
+        // Create the reaction using helper function
+        const reaction = createReaction({
+          trigger: connection.trigger,
+          destinationId: connection.toNodeId,
+          transition: connection.transition,
+          duration: connection.duration,
+          easing: connection.easing
+        });
+        
+        // Add reaction to source node with proper timing and validation
+        try {
+          // Ensure node is ready for reaction assignment
+          await new Promise(resolve => setTimeout(resolve, 10));
+          
+          const currentReactions = fromNode.reactions || [];
+          
+          // Check for duplicate reactions to the same destination
+          const duplicateReaction = currentReactions.find(existingReaction => 
+            existingReaction.actions &&
+            existingReaction.actions[0] &&
+            existingReaction.actions[0].destinationId === connection.toNodeId &&
+            existingReaction.trigger &&
+            existingReaction.trigger.type === (connection.trigger || "ON_CLICK")
+          );
+          
+          if (duplicateReaction) {
+            console.log(`Skipping duplicate reaction from ${connection.fromNodeId} to ${connection.toNodeId}`);
+            results.push({
+              fromNodeId: connection.fromNodeId,
+              toNodeId: connection.toNodeId,
+              success: true,
+              skipped: true,
+              reason: "Duplicate reaction already exists"
+            });
+            continue;
+          }
+          
+          fromNode.reactions = [...currentReactions, reaction];
+          
+          // Verify the reaction was applied successfully
+          const verifyReactions = fromNode.reactions || [];
+          const reactionApplied = verifyReactions.some(r => 
+            r.actions && r.actions[0] && r.actions[0].destinationId === connection.toNodeId
+          );
+          
+          if (!reactionApplied) {
+            throw new Error(`Reaction verification failed - reaction may not have been applied correctly`);
+          }
+          
+        } catch (error) {
+          throw new Error(`Failed to set reaction on node ${connection.fromNodeId}. Error: ${error.message}. This may be due to document access restrictions.`);
+        }
+        
+        results.push({
+          fromNodeId: connection.fromNodeId,
+          toNodeId: connection.toNodeId,
+          success: true,
+          reaction: reaction
+        });
+        
+      } catch (error) {
+        results.push({
+          fromNodeId: connection.fromNodeId,
+          toNodeId: connection.toNodeId,
+          success: false,
+          error: error.message
+        });
+      }
+    }
+    
+    return {
+      success: true,
+      count: results.length,
+      connections: results
+    };
+    
+  } catch (error) {
+    throw new Error(`Error creating prototype flow: ${error.message}`);
+  }
+}
+
+// Helper function to check for overlapping rectangles
+function checkHotspotOverlap(x1, y1, w1, h1, x2, y2, w2, h2) {
+  return !(x1 + w1 < x2 || x2 + w2 < x1 || y1 + h1 < y2 || y2 + h2 < y1);
+}
+
+// Helper function to find existing interactive elements in frame
+function findExistingInteractiveElements(frame) {
+  const interactiveElements = [];
+  
+  function traverse(node) {
+    if (node.reactions && node.reactions.length > 0) {
+      interactiveElements.push({
+        id: node.id,
+        name: node.name,
+        x: node.x,
+        y: node.y,
+        width: node.width,
+        height: node.height,
+        type: node.type
+      });
+    }
+    
+    if ('children' in node) {
+      for (const child of node.children) {
+        traverse(child);
+      }
+    }
+  }
+  
+  traverse(frame);
+  return interactiveElements;
+}
+
+// Create Prototype Hotspots
+async function createPrototypeHotspots(params) {
+  const { frameId, hotspots, debugMode = false, cleanupExisting = true } = params || {};
+  
+  if (!frameId) {
+    throw new Error('Frame ID is required');
+  }
+  
+  if (!hotspots || !Array.isArray(hotspots)) {
+    throw new Error('Hotspots array is required');
+  }
+  
+  try {
+    const frame = await figma.getNodeByIdAsync(frameId);
+    if (!frame) {
+      throw new Error(`Frame not found: ${frameId}`);
+    }
+    
+    const results = [];
+    
+    // Clean up existing hotspots if requested
+    if (cleanupExisting) {
+      const existingHotspots = frame.findAll(node => 
+        node.type === 'RECTANGLE' && 
+        node.name.includes('Hotspot') &&
+        node.opacity <= 0.1
+      );
+      
+      console.log(`Removing ${existingHotspots.length} existing hotspots`);
+      existingHotspots.forEach(hotspot => hotspot.remove());
+    }
+    
+    // Find existing interactive elements to avoid overlaps
+    const existingInteractive = findExistingInteractiveElements(frame);
+    console.log(`Found ${existingInteractive.length} existing interactive elements`);
+    
+    for (const hotspot of hotspots) {
+      try {
+        // Check for overlaps with existing interactive elements
+        const overlappingElements = existingInteractive.filter(element => 
+          checkHotspotOverlap(
+            hotspot.x, hotspot.y, hotspot.width, hotspot.height,
+            element.x, element.y, element.width, element.height
+          )
+        );
+        
+        if (overlappingElements.length > 0 && !debugMode) {
+          console.warn(`Hotspot at (${hotspot.x}, ${hotspot.y}) overlaps with existing interactive elements:`, 
+            overlappingElements.map(e => e.name));
+          // Continue anyway, but log the warning
+        }
+        
+        // Create invisible rectangle for hotspot
+        const hotspotRect = figma.createRectangle();
+        hotspotRect.x = hotspot.x;
+        hotspotRect.y = hotspot.y;
+        hotspotRect.resize(hotspot.width, hotspot.height);
+        hotspotRect.name = hotspot.label || `Hotspot to ${hotspot.targetNodeId}`;
+        
+        // Make it invisible but interactive (or visible in debug mode)
+        hotspotRect.fills = [];
+        hotspotRect.strokes = debugMode ? [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 }, opacity: 0.5 }] : [];
+        hotspotRect.opacity = debugMode ? 0.3 : 0.01; // More visible in debug mode
+        
+        // Add to frame at the BOTTOM of the layer stack to avoid blocking existing elements
+        frame.insertChild(0, hotspotRect);
+        
+        // Create the prototype reaction using helper function
+        const reaction = createReaction({
+          trigger: hotspot.trigger,
+          destinationId: hotspot.targetNodeId,
+          transition: hotspot.transition,
+          duration: 300,
+          easing: "EASE_OUT"
+        });
+        
+        // Apply reaction after a brief delay to ensure node is fully created
+        await new Promise(resolve => setTimeout(resolve, 10));
+        hotspotRect.reactions = [reaction];
+        
+        results.push({
+          hotspotId: hotspotRect.id,
+          targetNodeId: hotspot.targetNodeId,
+          success: true
+        });
+        
+      } catch (error) {
+        results.push({
+          targetNodeId: hotspot.targetNodeId,
+          success: false,
+          error: error.message
+        });
+      }
+    }
+    
+    return {
+      success: true,
+      count: results.length,
+      hotspots: results
+    };
+    
+  } catch (error) {
+    throw new Error(`Error creating prototype hotspots: ${error.message}`);
+  }
+}
+
+// Auto-link Screens based on UI patterns
+async function autoLinkScreens(params) {
+  const { screenIds, linkPatterns, transition } = params || {};
+  
+  if (!screenIds || !Array.isArray(screenIds)) {
+    throw new Error('Screen IDs array is required');
+  }
+  
+  const results = [];
+  const patterns = linkPatterns || ["BACK_BUTTONS", "NEXT_BUTTONS", "CALL_TO_ACTION"];
+  
+  try {
+    // Get all screen frames
+    const screens = [];
+    for (const screenId of screenIds) {
+      const screen = await figma.getNodeByIdAsync(screenId);
+      if (screen) {
+        screens.push(screen);
+      }
+    }
+    
+    // For each screen, find elements matching patterns and create links
+    for (let i = 0; i < screens.length; i++) {
+      const currentScreen = screens[i];
+      
+      // Find elements in the screen that match patterns
+      const allChildren = currentScreen.findAll(() => true);
+      
+      for (const child of allChildren) {
+        if (child.type === "TEXT" || child.type === "FRAME" || child.type === "COMPONENT_SET") {
+          const name = (child.name || "").toLowerCase();
+          const text = child.type === "TEXT" ? (child.characters || "").toLowerCase() : "";
+          
+          let targetScreen = null;
+          let patternMatched = "";
+          
+          // Pattern matching logic
+          if (patterns.includes("BACK_BUTTONS") && (name.includes("back") || text.includes("back") || name.includes("previous"))) {
+            targetScreen = i > 0 ? screens[i - 1] : null;
+            patternMatched = "BACK_BUTTONS";
+          } else if (patterns.includes("NEXT_BUTTONS") && (name.includes("next") || text.includes("next") || name.includes("continue"))) {
+            targetScreen = i < screens.length - 1 ? screens[i + 1] : null;
+            patternMatched = "NEXT_BUTTONS";
+          } else if (patterns.includes("CALL_TO_ACTION") && (name.includes("button") || name.includes("cta") || text.includes("get started") || text.includes("sign up") || text.includes("learn more"))) {
+            targetScreen = i < screens.length - 1 ? screens[i + 1] : null;
+            patternMatched = "CALL_TO_ACTION";
+          }
+          
+          // Create the link if target found
+          if (targetScreen && patternMatched) {
+            try {
+              const reaction = createReaction({
+                trigger: "ON_CLICK",
+                destinationId: targetScreen.id,
+                transition: transition,
+                duration: 300,
+                easing: "EASE_OUT"
+              });
+              
+              const currentReactions = child.reactions || [];
+              child.reactions = [...currentReactions, reaction];
+              
+              results.push({
+                fromScreenId: currentScreen.id,
+                toScreenId: targetScreen.id,
+                elementId: child.id,
+                elementName: child.name,
+                pattern: patternMatched,
+                success: true
+              });
+              
+            } catch (error) {
+              results.push({
+                fromScreenId: currentScreen.id,
+                elementId: child.id,
+                pattern: patternMatched,
+                success: false,
+                error: error.message
+              });
+            }
+          }
+        }
+      }
+    }
+    
+    return {
+      success: true,
+      count: results.length,
+      links: results
+    };
+    
+  } catch (error) {
+    throw new Error(`Error auto-linking screens: ${error.message}`);
+  }
+}
+
+// Batch Create Screens from Template
+async function batchCreateScreens(params) {
+  const { templateFrameId, screenConfigs, spacing } = params || {};
+  
+  if (!templateFrameId) {
+    throw new Error('Template frame ID is required');
+  }
+  
+  if (!screenConfigs || !Array.isArray(screenConfigs)) {
+    throw new Error('Screen configurations array is required');
+  }
+  
+  try {
+    const templateFrame = await figma.getNodeByIdAsync(templateFrameId);
+    if (!templateFrame) {
+      throw new Error(`Template frame not found: ${templateFrameId}`);
+    }
+    
+    const results = [];
+    const spacingValue = spacing || 400;
+    
+    for (let i = 0; i < screenConfigs.length; i++) {
+      const config = screenConfigs[i];
+      
+      try {
+        // Clone the template frame
+        const newFrame = templateFrame.clone();
+        newFrame.name = config.name;
+        
+        // Position the frame
+        if (config.x !== undefined && config.y !== undefined) {
+          newFrame.x = config.x;
+          newFrame.y = config.y;
+        } else {
+          // Auto-arrange horizontally
+          newFrame.x = templateFrame.x + (i + 1) * spacingValue;
+          newFrame.y = templateFrame.y;
+        }
+        
+        // Apply modifications if specified
+        if (config.modifications) {
+          const mods = config.modifications;
+          
+          // Find and modify text elements
+          const textElements = newFrame.findAll(node => node.type === "TEXT");
+          
+          for (const textNode of textElements) {
+            const name = (textNode.name || "").toLowerCase();
+            
+            // Update title
+            if (mods.title && (name.includes("title") || name.includes("heading") || name.includes("h1"))) {
+              try {
+                await figma.loadFontAsync(textNode.fontName);
+                textNode.characters = mods.title;
+              } catch (error) {
+                console.log(`Could not update title for ${textNode.name}: ${error.message}`);
+              }
+            }
+            
+            // Update subtitle
+            if (mods.subtitle && (name.includes("subtitle") || name.includes("subheading") || name.includes("h2"))) {
+              try {
+                await figma.loadFontAsync(textNode.fontName);
+                textNode.characters = mods.subtitle;
+              } catch (error) {
+                console.log(`Could not update subtitle for ${textNode.name}: ${error.message}`);
+              }
+            }
+            
+            // Update button text
+            if (mods.buttonText && (name.includes("button") || name.includes("cta"))) {
+              try {
+                await figma.loadFontAsync(textNode.fontName);
+                textNode.characters = mods.buttonText;
+              } catch (error) {
+                console.log(`Could not update button text for ${textNode.name}: ${error.message}`);
+              }
+            }
+          }
+          
+          // Hide/show elements
+          if (mods.hideElements) {
+            for (const elementName of mods.hideElements) {
+              const elements = newFrame.findAll(node => node.name === elementName);
+              elements.forEach(element => element.visible = false);
+            }
+          }
+          
+          if (mods.showElements) {
+            for (const elementName of mods.showElements) {
+              const elements = newFrame.findAll(node => node.name === elementName);
+              elements.forEach(element => element.visible = true);
+            }
+          }
+        }
+        
+        // Add to current page
+        figma.currentPage.appendChild(newFrame);
+        
+        results.push({
+          name: config.name,
+          frameId: newFrame.id,
+          x: newFrame.x,
+          y: newFrame.y,
+          success: true
+        });
+        
+      } catch (error) {
+        results.push({
+          name: config.name,
+          success: false,
+          error: error.message
+        });
+      }
+    }
+    
+    return {
+      success: true,
+      count: results.length,
+      screens: results
+    };
+    
+  } catch (error) {
+    throw new Error(`Error creating screens: ${error.message}`);
+  }
+}
+
+// Diagnose Document Access Issues
+async function diagnoseDocumentAccess() {
+  const diagnostics = {
+    timestamp: new Date().toISOString(),
+    pluginInfo: {
+      name: "Cursor MCP Plugin",
+      id: figma.pluginId,
+      version: "0.3.1"
+    },
+    documentAccess: {},
+    permissions: {},
+    currentContext: {},
+    recommendations: []
+  };
+  
+  try {
+    // Test basic document access
+    try {
+      diagnostics.documentAccess.canAccessCurrentPage = true;
+      diagnostics.documentAccess.currentPageName = figma.currentPage.name;
+      diagnostics.documentAccess.currentPageId = figma.currentPage.id;
+      diagnostics.documentAccess.nodeCount = figma.currentPage.children.length;
+    } catch (error) {
+      diagnostics.documentAccess.canAccessCurrentPage = false;
+      diagnostics.documentAccess.error = error.message;
+      diagnostics.recommendations.push("Plugin needs proper document access permissions");
+    }
+    
+    // Test node modification capabilities
+    try {
+      const testFrame = figma.createFrame();
+      testFrame.name = "Access Test Frame";
+      testFrame.remove();
+      diagnostics.permissions.canCreateNodes = true;
+      diagnostics.permissions.canModifyNodes = true;
+    } catch (error) {
+      diagnostics.permissions.canCreateNodes = false;
+      diagnostics.permissions.canModifyNodes = false;
+      diagnostics.permissions.error = error.message;
+      diagnostics.recommendations.push("Plugin needs permission to create and modify nodes");
+    }
+    
+    // Test prototype capabilities
+    try {
+      // Try to access reactions on existing nodes
+      const nodes = figma.currentPage.findAll(node => 
+        node.type === "FRAME" || 
+        node.type === "COMPONENT" || 
+        node.type === "INSTANCE" ||
+        node.type === "RECTANGLE" ||
+        node.type === "TEXT"
+      );
+      
+      diagnostics.currentContext.nodesWithReactionSupport = 0;
+      diagnostics.currentContext.totalNodes = nodes.length;
+      
+      for (const node of nodes.slice(0, 5)) { // Test first 5 nodes
+        try {
+          if ('reactions' in node) {
+            diagnostics.currentContext.nodesWithReactionSupport++;
+            const reactions = node.reactions || [];
+            diagnostics.currentContext.sampleNodeWithReactions = {
+              id: node.id,
+              name: node.name,
+              type: node.type,
+              reactionsCount: reactions.length
+            };
+          }
+        } catch (error) {
+          diagnostics.currentContext.reactionAccessError = error.message;
+        }
+      }
+      
+      diagnostics.permissions.canAccessReactions = diagnostics.currentContext.nodesWithReactionSupport > 0;
+      
+    } catch (error) {
+      diagnostics.permissions.canAccessReactions = false;
+      diagnostics.permissions.reactionError = error.message;
+      diagnostics.recommendations.push("Cannot access node reactions - may need plugin reinstall or permission update");
+    }
+    
+    // Check for common issues
+    if (!diagnostics.documentAccess.canAccessCurrentPage) {
+      diagnostics.recommendations.push("Document access is restricted. Try reloading the plugin or restarting Figma.");
+    }
+    
+    if (!diagnostics.permissions.canModifyNodes) {
+      diagnostics.recommendations.push("Node modification is restricted. Ensure the plugin manifest has proper permissions.");
+    }
+    
+    if (diagnostics.currentContext.nodesWithReactionSupport === 0 && diagnostics.currentContext.totalNodes > 0) {
+      diagnostics.recommendations.push("No nodes found that support prototype reactions. Try selecting frames, components, or interactive elements.");
+    }
+    
+    if (diagnostics.recommendations.length === 0) {
+      diagnostics.recommendations.push("All access checks passed! The plugin should work normally for prototype creation.");
+    }
+    
+    return {
+      success: true,
+      diagnostics
+    };
+    
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+      diagnostics
+    };
+  }
+}
+
+// Clear All Prototype Reactions
+async function clearAllPrototypeReactions(params) {
+  const { nodeIds, nodeTypes } = params || {};
+  
+  const results = {
+    timestamp: new Date().toISOString(),
+    clearedNodes: [],
+    totalReactionsCleared: 0,
+    errors: []
+  };
+  
+  try {
+    let targetNodes = [];
+    
+    if (nodeIds && nodeIds.length > 0) {
+      // Clear specific nodes by ID
+      console.log(`Clearing reactions from ${nodeIds.length} specific nodes`);
+      for (const nodeId of nodeIds) {
+        try {
+          const node = await figma.getNodeByIdAsync(nodeId);
+          if (node && 'reactions' in node) {
+            targetNodes.push(node);
+          }
+        } catch (error) {
+          results.errors.push(`Could not find node ${nodeId}: ${error.message}`);
+        }
+      }
+    } else {
+      // Clear all nodes on current page that can have reactions
+      console.log('Finding all nodes with reaction capability on current page');
+      
+      const typeFilter = nodeTypes && nodeTypes.length > 0 ? nodeTypes : [
+        "FRAME", "COMPONENT", "INSTANCE", "RECTANGLE", "TEXT", 
+        "GROUP", "ELLIPSE", "POLYGON", "STAR", "VECTOR"
+      ];
+      
+      targetNodes = figma.currentPage.findAll(node => 
+        'reactions' in node && typeFilter.includes(node.type)
+      );
+    }
+    
+    console.log(`Found ${targetNodes.length} nodes to process`);
+    
+    for (const node of targetNodes) {
+      try {
+        const existingReactions = node.reactions || [];
+        if (existingReactions.length > 0) {
+          const reactionsCount = existingReactions.length;
+          node.reactions = [];
+          
+          results.clearedNodes.push({
+            id: node.id,
+            name: node.name,
+            type: node.type,
+            reactionsCleared: reactionsCount
+          });
+          
+          results.totalReactionsCleared += reactionsCount;
+          console.log(`Cleared ${reactionsCount} reactions from ${node.type} "${node.name}" (${node.id})`);
+        }
+      } catch (error) {
+        results.errors.push(`Could not clear reactions from node ${node.id}: ${error.message}`);
+      }
+    }
+    
+    return {
+      success: true,
+      message: `Successfully cleared ${results.totalReactionsCleared} reactions from ${results.clearedNodes.length} nodes`,
+      results
+    };
+    
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+      results
+    };
+  }
+}
+
+// Manage Node Reactions
+async function manageNodeReactions(params) {
+  const { nodeId, action, reactionIndex } = params || {};
+  
+  if (!nodeId) {
+    throw new Error('Node ID is required');
+  }
+  
+  if (!action) {
+    throw new Error('Action is required (view, clear, or remove_by_index)');
+  }
+  
+  try {
+    const node = await figma.getNodeByIdAsync(nodeId);
+    if (!node) {
+      throw new Error(`Node not found: ${nodeId}`);
+    }
+    
+    if (!('reactions' in node)) {
+      throw new Error(`Node ${nodeId} (${node.type}) does not support reactions`);
+    }
+    
+    const currentReactions = node.reactions || [];
+    
+    switch (action) {
+      case 'view':
+        return {
+          success: true,
+          nodeInfo: {
+            id: node.id,
+            name: node.name,
+            type: node.type
+          },
+          reactionsCount: currentReactions.length,
+          reactions: currentReactions.map((reaction, index) => ({
+            index,
+            trigger: reaction.trigger,
+            actions: reaction.actions,
+            // Add readable summary
+            summary: `${(reaction.trigger && reaction.trigger.type) || 'UNKNOWN_TRIGGER'} → ${(reaction.actions && reaction.actions[0] && reaction.actions[0].destinationId) ? 'Navigate to ' + reaction.actions[0].destinationId : 'Unknown action'}`
+          }))
+        };
+        
+      case 'clear':
+        const clearedCount = currentReactions.length;
+        node.reactions = [];
+        return {
+          success: true,
+          message: `Cleared ${clearedCount} reactions from node ${nodeId}`,
+          nodeInfo: {
+            id: node.id,
+            name: node.name,
+            type: node.type
+          },
+          reactionsCleared: clearedCount
+        };
+        
+      case 'remove_by_index':
+        if (reactionIndex === undefined || reactionIndex === null) {
+          throw new Error('reactionIndex is required for remove_by_index action');
+        }
+        
+        if (reactionIndex < 0 || reactionIndex >= currentReactions.length) {
+          throw new Error(`Invalid reaction index ${reactionIndex}. Valid range: 0-${currentReactions.length - 1}`);
+        }
+        
+        const removedReaction = currentReactions[reactionIndex];
+        const newReactions = currentReactions.filter((_, index) => index !== reactionIndex);
+        node.reactions = newReactions;
+        
+        return {
+          success: true,
+          message: `Removed reaction at index ${reactionIndex} from node ${nodeId}`,
+          nodeInfo: {
+            id: node.id,
+            name: node.name,
+            type: node.type
+          },
+          removedReaction,
+          remainingReactionsCount: newReactions.length
+        };
+        
+      default:
+        throw new Error(`Unknown action: ${action}. Valid actions: view, clear, remove_by_index`);
+    }
+    
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+      nodeId
+    };
+  }
+}
+
+// Debug Prototype Hotspots
+async function debugPrototypeHotspots(params) {
+  const { frameId, makeVisible = true, showOverlaps = true } = params || {};
+  
+  if (!frameId) {
+    throw new Error('Frame ID is required');
+  }
+  
+  try {
+    const frame = await figma.getNodeByIdAsync(frameId);
+    if (!frame) {
+      throw new Error(`Frame not found: ${frameId}`);
+    }
+    
+    // Find all potential hotspots (invisible rectangles with reactions)
+    const potentialHotspots = frame.findAll(node => 
+      node.type === 'RECTANGLE' && 
+      (node.opacity <= 0.1 || node.name.includes('Hotspot') || (node.reactions && node.reactions.length > 0))
+    );
+    
+    console.log(`Found ${potentialHotspots.length} potential hotspots`);
+    
+    const hotspotInfo = [];
+    const overlaps = [];
+    
+    for (let i = 0; i < potentialHotspots.length; i++) {
+      const hotspot = potentialHotspots[i];
+      
+      const info = {
+        id: hotspot.id,
+        name: hotspot.name,
+        x: hotspot.x,
+        y: hotspot.y,
+        width: hotspot.width,
+        height: hotspot.height,
+        opacity: hotspot.opacity,
+        hasReactions: (hotspot.reactions && hotspot.reactions.length > 0),
+        reactionsCount: hotspot.reactions ? hotspot.reactions.length : 0,
+        reactions: hotspot.reactions ? hotspot.reactions.map((reaction, index) => ({
+          index,
+          trigger: reaction.trigger && reaction.trigger.type,
+          destination: reaction.actions && reaction.actions[0] && reaction.actions[0].destinationId
+        })) : [],
+        layerIndex: frame.children.indexOf(hotspot),
+        isInvisible: hotspot.opacity <= 0.1
+      };
+      
+      hotspotInfo.push(info);
+      
+      // Check for overlaps with other hotspots
+      if (showOverlaps) {
+        for (let j = i + 1; j < potentialHotspots.length; j++) {
+          const otherHotspot = potentialHotspots[j];
+          
+          if (checkHotspotOverlap(
+            hotspot.x, hotspot.y, hotspot.width, hotspot.height,
+            otherHotspot.x, otherHotspot.y, otherHotspot.width, otherHotspot.height
+          )) {
+            overlaps.push({
+              hotspot1: { id: hotspot.id, name: hotspot.name },
+              hotspot2: { id: otherHotspot.id, name: otherHotspot.name },
+              hotspot1Layer: frame.children.indexOf(hotspot),
+              hotspot2Layer: frame.children.indexOf(otherHotspot)
+            });
+          }
+        }
+      }
+      
+      // Make visible for debugging if requested
+      if (makeVisible && hotspot.opacity <= 0.1) {
+        try {
+          // Add colored stroke based on layer position and overlaps
+          const isOverlapping = overlaps.some(overlap => 
+            overlap.hotspot1.id === hotspot.id || overlap.hotspot2.id === hotspot.id
+          );
+          
+          hotspot.strokes = [{
+            type: 'SOLID',
+            color: isOverlapping ? { r: 1, g: 0, b: 0 } : { r: 0, g: 0, b: 1 }, // Red if overlapping, blue if not
+            opacity: 0.8
+          }];
+          hotspot.opacity = 0.2;
+          
+          console.log(`Made hotspot ${hotspot.name} visible for debugging`);
+        } catch (error) {
+          console.log(`Could not make hotspot ${hotspot.id} visible: ${error.message}`);
+        }
+      }
+    }
+    
+    // Sort hotspots by layer index (bottom to top)
+    hotspotInfo.sort((a, b) => a.layerIndex - b.layerIndex);
+    
+    return {
+      success: true,
+      frameInfo: {
+        id: frame.id,
+        name: frame.name,
+        childrenCount: frame.children.length
+      },
+      hotspotsFound: hotspotInfo.length,
+      overlapsFound: overlaps.length,
+      hotspots: hotspotInfo,
+      overlaps: overlaps,
+      recommendations: [
+        overlaps.length > 0 ? `Found ${overlaps.length} overlapping hotspots - this may cause interaction issues` : 'No overlapping hotspots detected',
+        hotspotInfo.filter(h => h.layerIndex > frame.children.length / 2).length > 0 ? 'Some hotspots are high in the layer stack - they may block other interactions' : 'Hotspot layer positioning looks good',
+        hotspotInfo.filter(h => !h.hasReactions).length > 0 ? `Found ${hotspotInfo.filter(h => !h.hasReactions).length} elements that look like hotspots but have no reactions` : 'All detected hotspots have reactions'
+      ]
+    };
+    
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+      frameId
+    };
+  }
 }

@@ -1647,6 +1647,327 @@ server.tool(
   }
 );
 
+// Quick Prototype Tool - Creates prototype connections without manual connector setup
+server.tool(
+  "create_prototype_flow",
+  "Create prototype interactions between frames/screens quickly",
+  {
+    connections: z.array(z.object({
+      fromNodeId: z.string().describe("ID of the source node (button, frame, etc.)"),
+      toNodeId: z.string().describe("ID of the destination node (usually a frame/screen)"),
+      trigger: z.enum(["ON_CLICK", "ON_HOVER", "ON_PRESS", "ON_KEY_DOWN", "AFTER_TIMEOUT", "ON_DRAG"]).optional().default("ON_CLICK").describe("Interaction trigger"),
+      transition: z.enum(["INSTANT", "DISSOLVE", "SLIDE_IN_LEFT", "SLIDE_IN_RIGHT", "SLIDE_IN_TOP", "SLIDE_IN_BOTTOM", "SLIDE_OUT_LEFT", "SLIDE_OUT_RIGHT", "SLIDE_OUT_TOP", "SLIDE_OUT_BOTTOM", "PUSH_LEFT", "PUSH_RIGHT", "PUSH_TOP", "PUSH_BOTTOM", "MOVE_IN_LEFT", "MOVE_IN_RIGHT", "MOVE_IN_TOP", "MOVE_IN_BOTTOM", "MOVE_OUT_LEFT", "MOVE_OUT_RIGHT", "MOVE_OUT_TOP", "MOVE_OUT_BOTTOM", "SMART_ANIMATE"]).optional().default("SMART_ANIMATE").describe("Transition animation"),
+      duration: z.number().optional().default(300).describe("Animation duration in milliseconds"),
+      easing: z.enum(["LINEAR", "EASE_IN", "EASE_OUT", "EASE_IN_AND_OUT", "EASE_IN_BACK", "EASE_OUT_BACK", "EASE_IN_AND_OUT_BACK"]).optional().default("EASE_OUT").describe("Animation easing")
+    })).describe("Array of prototype connections to create"),
+    clearExisting: z.boolean().optional().default(false).describe("Whether to clear existing prototype reactions first")
+  },
+  async ({ connections, clearExisting }: any) => {
+    try {
+      const result = await sendCommandToFigma("create_prototype_flow", {
+        connections,
+        clearExisting
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Created ${connections.length} prototype connections:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error creating prototype flow: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Create Prototype Hotspots Tool
+server.tool(
+  "create_prototype_hotspots",
+  "Create interactive hotspots on a design for prototyping",
+  {
+    frameId: z.string().describe("ID of the frame to add hotspots to"),
+    hotspots: z.array(z.object({
+      x: z.number().describe("X position of hotspot"),
+      y: z.number().describe("Y position of hotspot"),
+      width: z.number().describe("Width of hotspot area"),
+      height: z.number().describe("Height of hotspot area"),
+      targetNodeId: z.string().describe("ID of the target frame/screen to navigate to"),
+      label: z.string().optional().describe("Optional label for the hotspot"),
+      trigger: z.enum(["ON_CLICK", "ON_HOVER"]).optional().default("ON_CLICK").describe("Interaction trigger"),
+      transition: z.enum(["INSTANT", "DISSOLVE", "SLIDE_IN_LEFT", "SLIDE_IN_RIGHT", "SLIDE_IN_TOP", "SLIDE_IN_BOTTOM", "SMART_ANIMATE"]).optional().default("SMART_ANIMATE").describe("Transition animation")
+    })).describe("Array of hotspots to create"),
+    debugMode: z.boolean().optional().default(false).describe("If true, makes hotspots visible with red outlines for debugging"),
+    cleanupExisting: z.boolean().optional().default(true).describe("If true, removes existing hotspots before creating new ones")
+  },
+  async ({ frameId, hotspots, debugMode, cleanupExisting }: any) => {
+    try {
+      const result = await sendCommandToFigma("create_prototype_hotspots", {
+        frameId,
+        hotspots,
+        debugMode,
+        cleanupExisting
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Created ${hotspots.length} prototype hotspots on frame ${frameId}:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error creating prototype hotspots: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Auto-link Screens Tool - Automatically creates navigation between screens
+server.tool(
+  "auto_link_screens",
+  "Automatically create navigation links between screens based on common UI patterns",
+  {
+    screenIds: z.array(z.string()).describe("Array of frame IDs representing screens to auto-link"),
+    linkPatterns: z.array(z.enum(["BACK_BUTTONS", "NEXT_BUTTONS", "TAB_NAVIGATION", "MENU_ITEMS", "CALL_TO_ACTION", "BREADCRUMBS"])).optional().default(["BACK_BUTTONS", "NEXT_BUTTONS", "CALL_TO_ACTION"]).describe("UI patterns to automatically detect and link"),
+    transition: z.enum(["SMART_ANIMATE", "SLIDE_IN_LEFT", "SLIDE_IN_RIGHT", "DISSOLVE"]).optional().default("SMART_ANIMATE").describe("Default transition for auto-created links")
+  },
+  async ({ screenIds, linkPatterns, transition }: any) => {
+    try {
+      const result = await sendCommandToFigma("auto_link_screens", {
+        screenIds,
+        linkPatterns,
+        transition
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Auto-linked ${screenIds.length} screens using patterns: ${linkPatterns.join(', ')}:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error auto-linking screens: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Batch Create Screens Tool - Creates multiple screens from templates
+server.tool(
+  "batch_create_screens",
+  "Create multiple screens from templates for rapid prototyping",
+  {
+    templateFrameId: z.string().describe("ID of the frame to use as template"),
+    screenConfigs: z.array(z.object({
+      name: z.string().describe("Name for the new screen"),
+      x: z.number().optional().describe("X position (auto-arranged if not specified)"),
+      y: z.number().optional().describe("Y position (auto-arranged if not specified)"),
+      modifications: z.object({
+        title: z.string().optional().describe("New title text"),
+        subtitle: z.string().optional().describe("New subtitle text"),
+        buttonText: z.string().optional().describe("New button text"),
+        hideElements: z.array(z.string()).optional().describe("Element names to hide"),
+        showElements: z.array(z.string()).optional().describe("Element names to show")
+      }).optional().describe("Modifications to apply to this screen")
+    })).describe("Array of screen configurations"),
+    spacing: z.number().optional().default(400).describe("Spacing between auto-arranged screens")
+  },
+  async ({ templateFrameId, screenConfigs, spacing }: any) => {
+    try {
+      const result = await sendCommandToFigma("batch_create_screens", {
+        templateFrameId,
+        screenConfigs,
+        spacing
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Created ${screenConfigs.length} screens from template:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error creating screens: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Debug Prototype Hotspots Tool
+server.tool(
+  "debug_prototype_hotspots",
+  "Find and visualize existing prototype hotspots for debugging hit area issues",
+  {
+    frameId: z.string().describe("ID of the frame to debug hotspots in"),
+    makeVisible: z.boolean().optional().default(true).describe("If true, makes invisible hotspots temporarily visible with colored outlines"),
+    showOverlaps: z.boolean().optional().default(true).describe("If true, highlights overlapping hotspots in different colors")
+  },
+  async ({ frameId, makeVisible, showOverlaps }: any) => {
+    try {
+      const result = await sendCommandToFigma("debug_prototype_hotspots", {
+        frameId,
+        makeVisible,
+        showOverlaps
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Prototype Hotspots Debug Results:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error debugging prototype hotspots: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Clear All Prototype Reactions Tool
+server.tool(
+  "clear_all_prototype_reactions",
+  "Clear all prototype reactions from nodes on the current page",
+  {
+    nodeIds: z.array(z.string()).optional().describe("Optional array of specific node IDs to clear. If not provided, clears all nodes on current page"),
+    nodeTypes: z.array(z.enum(["FRAME", "COMPONENT", "INSTANCE", "RECTANGLE", "TEXT", "GROUP", "ELLIPSE", "POLYGON", "STAR", "VECTOR"])).optional().describe("Optional filter to only clear reactions from specific node types")
+  },
+  async ({ nodeIds, nodeTypes }: any) => {
+    try {
+      const result = await sendCommandToFigma("clear_all_prototype_reactions", {
+        nodeIds,
+        nodeTypes
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Prototype Reactions Cleared:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error clearing prototype reactions: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Manage Node Reactions Tool
+server.tool(
+  "manage_node_reactions",
+  "View, modify, or delete specific reactions on a node",
+  {
+    nodeId: z.string().describe("ID of the node to manage reactions for"),
+    action: z.enum(["view", "clear", "remove_by_index"]).describe("Action to perform: view reactions, clear all, or remove specific reaction by index"),
+    reactionIndex: z.number().optional().describe("Index of specific reaction to remove (0-based, required for remove_by_index action)")
+  },
+  async ({ nodeId, action, reactionIndex }: any) => {
+    try {
+      const result = await sendCommandToFigma("manage_node_reactions", {
+        nodeId,
+        action,
+        reactionIndex
+      });
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Node Reactions Management Result:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error managing node reactions: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// Diagnose Document Access Tool
+server.tool(
+  "diagnose_document_access",
+  "Diagnose document access issues and provide solutions for prototype creation",
+  {},
+  async () => {
+    try {
+      const result = await sendCommandToFigma("diagnose_document_access", {});
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Document Access Diagnostic Results:\n${JSON.stringify(result, null, 2)}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error diagnosing document access: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
 // Set Corner Radius Tool
 server.tool(
   "set_corner_radius",
@@ -2906,6 +3227,14 @@ type FigmaCommand =
   | "get_reactions"
   | "set_default_connector"
   | "create_connections"
+  | "create_prototype_flow"
+  | "create_prototype_hotspots"
+  | "auto_link_screens"
+  | "batch_create_screens"
+  | "diagnose_document_access"
+  | "clear_all_prototype_reactions"
+  | "manage_node_reactions"
+  | "debug_prototype_hotspots"
   | "set_component_properties"
   | "get_component_properties"
   | "set_component_variant";
@@ -3055,6 +3384,68 @@ type CommandParams = {
       endNodeId: string;
       text?: string;
     }>;
+  };
+  create_prototype_flow: {
+    connections: Array<{
+      fromNodeId: string;
+      toNodeId: string;
+      trigger?: string;
+      transition?: string;
+      duration?: number;
+      easing?: string;
+    }>;
+    clearExisting?: boolean;
+  };
+  create_prototype_hotspots: {
+    frameId: string;
+    hotspots: Array<{
+      x: number;
+      y: number;
+      width: number;  
+      height: number;
+      targetNodeId: string;
+      label?: string;
+      trigger?: string;
+      transition?: string;
+    }>;
+    debugMode?: boolean;
+    cleanupExisting?: boolean;
+  };
+  auto_link_screens: {
+    screenIds: string[];
+    linkPatterns?: string[];
+    transition?: string;
+  };
+  batch_create_screens: {
+    templateFrameId: string;
+    screenConfigs: Array<{
+      name: string;
+      x?: number;
+      y?: number;
+      modifications?: {
+        title?: string;
+        subtitle?: string;
+        buttonText?: string;
+        hideElements?: string[];
+        showElements?: string[];
+      };
+    }>;
+    spacing?: number;
+  };
+  diagnose_document_access: Record<string, never>;
+  clear_all_prototype_reactions: {
+    nodeIds?: string[];
+    nodeTypes?: string[];
+  };
+  manage_node_reactions: {
+    nodeId: string;
+    action: "view" | "clear" | "remove_by_index";
+    reactionIndex?: number;
+  };
+  debug_prototype_hotspots: {
+    frameId: string;
+    makeVisible?: boolean;
+    showOverlaps?: boolean;
   };
   set_component_properties: {
     nodeId: string;
