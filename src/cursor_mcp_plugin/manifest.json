@@ -19,7 +19,7 @@
       "ws://localhost:3055"
     ]
   },
-  "documentAccess": "current-page",
+  "documentAccess": "dynamic-page",
   "enableProposedApi": true,
   "enablePrivatePluginApi": true
 }

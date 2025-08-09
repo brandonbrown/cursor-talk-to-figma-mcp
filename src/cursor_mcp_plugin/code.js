@@ -228,6 +228,12 @@ async function handleCommand(command, params) {
       return await setLayoutSizing(params);
     case "set_item_spacing":
       return await setItemSpacing(params);
+    case "apply_spacing_token":
+      return await applySpacingToken(params);
+    case "get_local_variables":
+      return await getLocalVariables(params);
+    case "apply_color_token":
+      return await applyColorToken(params);
     case "get_reactions":
       if (!params || !params.nodeIds || !Array.isArray(params.nodeIds)) {
         throw new Error("Missing or invalid nodeIds parameter");
@@ -3686,6 +3692,598 @@ async function setItemSpacing(params) {
   };
 }
 
+// Helper function to find variable by name or ID
+async function findVariable(identifier, searchByName = true) {
+  try {
+    // If identifier looks like a variable ID, try to get it directly
+    if (!searchByName && typeof identifier === 'string' && identifier.includes(':')) {
+      const variable = figma.variables.getVariableById(identifier);
+      if (variable) return variable;
+    }
+
+    // Search by name across all collections
+    const collections = figma.variables.getLocalVariableCollections();
+    for (const collection of collections) {
+      for (const variableId of collection.variableIds) {
+        const variable = figma.variables.getVariableById(variableId);
+        if (variable && variable.name === identifier) {
+          return variable;
+        }
+      }
+    }
+
+    // Try remote variables from team library
+    try {
+      const remoteVariables = await figma.variables.getLocalVariablesAsync();
+      for (const variable of remoteVariables) {
+        if (variable.name === identifier) {
+          return variable;
+        }
+      }
+    } catch (error) {
+      console.warn("Could not access remote variables:", error);
+    }
+
+    return null;
+  } catch (error) {
+    console.warn("Error finding variable:", error);
+    return null;
+  }
+}
+
+// Apply Design Token Variables to Spacing Properties (with proper variable binding)
+async function applySpacingToken(params) {
+  const { 
+    nodeId, 
+    spacingType, 
+    tokenValue, 
+    tokenName, 
+    tokenId,
+    variableId, 
+    sides = ["all"],
+    bindVariable = true 
+  } = params || {};
+
+  if (!nodeId || spacingType === undefined) {
+    throw new Error("Missing required parameters: nodeId, spacingType");
+  }
+
+  // Get the target node
+  const node = await figma.getNodeByIdAsync(nodeId);
+  if (!node) {
+    throw new Error(`Node with ID ${nodeId} not found`);
+  }
+
+  let appliedProperties = [];
+  let variable = null;
+  let bindingMethod = "direct value";
+
+  // Try to find the variable for binding
+  if (bindVariable && (tokenName || variableId || tokenId)) {
+    // Try different methods to find the variable
+    if (variableId) {
+      variable = figma.variables.getVariableById(variableId);
+    } else if (tokenId) {
+      variable = figma.variables.getVariableById(tokenId);
+    } else if (tokenName) {
+      variable = await findVariable(tokenName, true);
+    }
+
+    if (variable) {
+      bindingMethod = "variable binding";
+      console.log(`Found variable for binding: ${variable.name} (${variable.id})`);
+    } else {
+      console.warn(`Variable not found for binding. Using direct value. Searched for: ${tokenName || variableId || tokenId}`);
+    }
+  }
+
+  try {
+    switch (spacingType) {
+      case "padding":
+        // Check if node supports padding
+        if (node.type !== "FRAME" && node.type !== "COMPONENT" && 
+            node.type !== "COMPONENT_SET" && node.type !== "INSTANCE") {
+          throw new Error(`Node type ${node.type} does not support padding`);
+        }
+
+        // Check if the node has auto-layout enabled
+        if (node.layoutMode === "NONE") {
+          throw new Error("Padding can only be applied to auto-layout frames (layoutMode must not be NONE)");
+        }
+
+        // Apply padding to specified sides
+        if (sides.includes("all")) {
+          if (variable) {
+            node.setBoundVariable("paddingTop", variable);
+            node.setBoundVariable("paddingRight", variable);
+            node.setBoundVariable("paddingBottom", variable);
+            node.setBoundVariable("paddingLeft", variable);
+          } else {
+            node.paddingTop = tokenValue;
+            node.paddingRight = tokenValue;
+            node.paddingBottom = tokenValue;
+            node.paddingLeft = tokenValue;
+          }
+          appliedProperties.push("paddingTop", "paddingRight", "paddingBottom", "paddingLeft");
+        } else {
+          if (sides.includes("top")) {
+            if (variable) {
+              node.setBoundVariable("paddingTop", variable);
+            } else {
+              node.paddingTop = tokenValue;
+            }
+            appliedProperties.push("paddingTop");
+          }
+          if (sides.includes("right")) {
+            if (variable) {
+              node.setBoundVariable("paddingRight", variable);
+            } else {
+              node.paddingRight = tokenValue;
+            }
+            appliedProperties.push("paddingRight");
+          }
+          if (sides.includes("bottom")) {
+            if (variable) {
+              node.setBoundVariable("paddingBottom", variable);
+            } else {
+              node.paddingBottom = tokenValue;
+            }
+            appliedProperties.push("paddingBottom");
+          }
+          if (sides.includes("left")) {
+            if (variable) {
+              node.setBoundVariable("paddingLeft", variable);
+            } else {
+              node.paddingLeft = tokenValue;
+            }
+            appliedProperties.push("paddingLeft");
+          }
+        }
+        break;
+
+      case "itemSpacing":
+        // Check if node supports item spacing (auto-layout gap)
+        if (node.type !== "FRAME" && node.type !== "COMPONENT" && 
+            node.type !== "COMPONENT_SET" && node.type !== "INSTANCE") {
+          throw new Error(`Node type ${node.type} does not support item spacing`);
+        }
+
+        // Check if the node has auto-layout enabled
+        if (node.layoutMode === "NONE") {
+          throw new Error("Item spacing can only be applied to auto-layout frames (layoutMode must not be NONE)");
+        }
+
+        if (variable) {
+          node.setBoundVariable("itemSpacing", variable);
+        } else {
+          node.itemSpacing = tokenValue;
+        }
+        appliedProperties.push("itemSpacing");
+        break;
+
+      case "gap":
+        // For future grid layout support - currently map to itemSpacing
+        if (node.type !== "FRAME" && node.type !== "COMPONENT" && 
+            node.type !== "COMPONENT_SET" && node.type !== "INSTANCE") {
+          throw new Error(`Node type ${node.type} does not support gap`);
+        }
+
+        if (node.layoutMode === "NONE") {
+          throw new Error("Gap can only be applied to auto-layout frames (layoutMode must not be NONE)");
+        }
+
+        if (variable) {
+          node.setBoundVariable("itemSpacing", variable);
+        } else {
+          node.itemSpacing = tokenValue;
+        }
+        appliedProperties.push("itemSpacing (as gap)");
+        break;
+
+      default:
+        throw new Error(`Unsupported spacing type: ${spacingType}`);
+    }
+
+    // Get current bound variables for reporting
+    const boundVariables = {};
+    try {
+      for (const prop of appliedProperties) {
+        const cleanProp = prop.replace(" (as gap)", "");
+        const boundVar = node.getBoundVariable(cleanProp);
+        if (boundVar) {
+          const varObj = figma.variables.getVariableById(boundVar.id);
+          boundVariables[cleanProp] = {
+            id: boundVar.id,
+            name: varObj ? varObj.name : 'Unknown Variable'
+          };
+        }
+      }
+    } catch (error) {
+      console.warn("Error getting bound variables:", error);
+    }
+
+    return {
+      id: node.id,
+      name: node.name,
+      tokenName: tokenName || (variable && variable.name) || 'unnamed token',
+      tokenValue: tokenValue,
+      variableId: variable && variable.id,
+      spacingType: spacingType,
+      appliedProperties: appliedProperties,
+      bindingMethod: bindingMethod,
+      boundVariables: boundVariables,
+      currentValues: {
+        paddingTop: node.paddingTop || 0,
+        paddingRight: node.paddingRight || 0,
+        paddingBottom: node.paddingBottom || 0,
+        paddingLeft: node.paddingLeft || 0,
+        itemSpacing: node.itemSpacing || 0,
+        layoutMode: node.layoutMode
+      }
+    };
+
+  } catch (error) {
+    throw new Error(`Failed to apply spacing token "${tokenName || 'unnamed'}" to node: ${error.message}`);
+  }
+}
+
+// Apply Color Token Variables to Fill Properties (with proper variable binding)
+async function applyColorToken(params) {
+  const { 
+    nodeIds, 
+    colorProperty = "fills",
+    tokenName, 
+    tokenId,
+    variableId, 
+    fillIndex = 0,
+    bindVariable = true 
+  } = params || {};
+
+  if (!nodeIds || !Array.isArray(nodeIds) || nodeIds.length === 0) {
+    throw new Error("Missing required parameter: nodeIds (array)");
+  }
+
+  const results = [];
+
+  for (const nodeId of nodeIds) {
+    try {
+      // Get the target node
+      const node = await figma.getNodeByIdAsync(nodeId);
+      if (!node) {
+        results.push({
+          nodeId: nodeId,
+          success: false,
+          error: `Node with ID ${nodeId} not found`
+        });
+        continue;
+      }
+
+      // Check if node supports fills
+      if (!node.fills && !node.strokes) {
+        results.push({
+          nodeId: nodeId,
+          nodeName: node.name,
+          success: false,
+          error: `Node type ${node.type} does not support fill or stroke properties`
+        });
+        continue;
+      }
+
+      let variable = null;
+      let bindingMethod = "direct value";
+
+      // Try to find the variable for binding
+      if (bindVariable && (tokenName || variableId || tokenId)) {
+        // Try different methods to find the variable
+        if (variableId) {
+          variable = figma.variables.getVariableById(variableId);
+        } else if (tokenId) {
+          variable = figma.variables.getVariableById(tokenId);
+        } else if (tokenName) {
+          variable = await findVariable(tokenName, true);
+          // If not found by exact name, try to find among color variables
+          if (!variable) {
+            const collections = figma.variables.getLocalVariableCollections();
+            for (const collection of collections) {
+              for (const varId of collection.variableIds) {
+                const testVar = figma.variables.getVariableById(varId);
+                if (testVar && testVar.resolvedType === 'COLOR' && 
+                    testVar.name.toLowerCase().includes(tokenName.toLowerCase())) {
+                  variable = testVar;
+                  break;
+                }
+              }
+              if (variable) break;
+            }
+          }
+        }
+
+        if (variable && variable.resolvedType !== 'COLOR') {
+          results.push({
+            nodeId: nodeId,
+            nodeName: node.name,
+            success: false,
+            error: `Variable "${variable.name}" is not a color variable (type: ${variable.resolvedType})`
+          });
+          continue;
+        }
+
+        if (variable) {
+          bindingMethod = "variable binding";
+          console.log(`Found color variable for binding: ${variable.name} (${variable.id})`);
+        } else {
+          console.warn(`Color variable not found for binding. Searched for: ${tokenName || variableId || tokenId}`);
+        }
+      }
+
+      let appliedProperties = [];
+      let boundVariables = {};
+
+      try {
+        if (colorProperty === "fills" && node.fills) {
+          // Handle fills
+          if (variable) {
+            // Create a solid color fill bound to the variable
+            const newFills = [...node.fills];
+            
+            // If fillIndex is specified and exists, replace that fill, otherwise add new fill
+            if (fillIndex < newFills.length) {
+              // Replace existing fill
+              newFills[fillIndex] = {
+                type: 'SOLID',
+                color: { r: 1, g: 0, b: 1 }, // Placeholder color, will be overridden by variable
+                boundVariables: {
+                  color: {
+                    type: 'VARIABLE_ALIAS',
+                    id: variable.id
+                  }
+                }
+              };
+            } else {
+              // Add new fill
+              newFills.push({
+                type: 'SOLID',
+                color: { r: 1, g: 0, b: 1 }, // Placeholder color
+                boundVariables: {
+                  color: {
+                    type: 'VARIABLE_ALIAS',
+                    id: variable.id
+                  }
+                }
+              });
+            }
+            
+            node.fills = newFills;
+            appliedProperties.push(`fills[${fillIndex}].color`);
+            
+            // Record bound variable
+            boundVariables[`fills[${fillIndex}].color`] = {
+              id: variable.id,
+              name: variable.name
+            };
+          } else {
+            results.push({
+              nodeId: nodeId,
+              nodeName: node.name,
+              success: false,
+              error: "No color variable found to bind"
+            });
+            continue;
+          }
+        } else if (colorProperty === "strokes" && node.strokes) {
+          // Handle strokes (similar to fills)
+          if (variable) {
+            const newStrokes = [...node.strokes];
+            
+            if (fillIndex < newStrokes.length) {
+              newStrokes[fillIndex] = {
+                type: 'SOLID',
+                color: { r: 1, g: 0, b: 1 },
+                boundVariables: {
+                  color: {
+                    type: 'VARIABLE_ALIAS',
+                    id: variable.id
+                  }
+                }
+              };
+            } else {
+              newStrokes.push({
+                type: 'SOLID',
+                color: { r: 1, g: 0, b: 1 },
+                boundVariables: {
+                  color: {
+                    type: 'VARIABLE_ALIAS',
+                    id: variable.id
+                  }
+                }
+              });
+            }
+            
+            node.strokes = newStrokes;
+            appliedProperties.push(`strokes[${fillIndex}].color`);
+            
+            boundVariables[`strokes[${fillIndex}].color`] = {
+              id: variable.id,
+              name: variable.name
+            };
+          } else {
+            results.push({
+              nodeId: nodeId,
+              nodeName: node.name,
+              success: false,
+              error: "No color variable found to bind"
+            });
+            continue;
+          }
+        } else {
+          results.push({
+            nodeId: nodeId,
+            nodeName: node.name,
+            success: false,
+            error: `Node does not support ${colorProperty} property`
+          });
+          continue;
+        }
+
+        results.push({
+          nodeId: nodeId,
+          nodeName: node.name,
+          success: true,
+          tokenName: tokenName || (variable && variable.name) || 'unnamed token',
+          variableId: variable && variable.id,
+          colorProperty: colorProperty,
+          fillIndex: fillIndex,
+          appliedProperties: appliedProperties,
+          bindingMethod: bindingMethod,
+          boundVariables: boundVariables
+        });
+
+      } catch (error) {
+        results.push({
+          nodeId: nodeId,
+          nodeName: node.name,
+          success: false,
+          error: `Failed to apply color token: ${error.message}`
+        });
+      }
+
+    } catch (error) {
+      results.push({
+        nodeId: nodeId,
+        success: false,
+        error: `Error processing node: ${error.message}`
+      });
+    }
+  }
+
+  return {
+    totalNodes: nodeIds.length,
+    successCount: results.filter(r => r.success).length,
+    failureCount: results.filter(r => !r.success).length,
+    results: results
+  };
+}
+
+// Get Local Variables using Plugin API (alternative to REST API for non-Enterprise)
+async function getLocalVariables(params) {
+  const { variableType, variableName } = params || {};
+
+  try {
+    // Get all local variable collections in the current file
+    const collections = figma.variables.getLocalVariableCollections();
+    
+    if (collections.length === 0) {
+      return {
+        message: "No variable collections found in this file",
+        variables: [],
+        collections: []
+      };
+    }
+
+    let allVariables = [];
+    const collectionInfo = [];
+
+    // Process each collection
+    for (const collection of collections) {
+      collectionInfo.push({
+        id: collection.id,
+        name: collection.name,
+        description: collection.description,
+        modes: collection.modes.map(mode => ({
+          modeId: mode.modeId,
+          name: mode.name
+        })),
+        variableIds: collection.variableIds
+      });
+
+      // Get variables from this collection
+      for (const variableId of collection.variableIds) {
+        try {
+          const variable = figma.variables.getVariableById(variableId);
+          if (variable) {
+            // Extract values for all modes
+            const valuesByMode = {};
+            for (const mode of collection.modes) {
+              const value = variable.valuesByMode[mode.modeId];
+              if (value !== undefined) {
+                // Handle different value types
+                if (typeof value === 'object' && value.type === 'VARIABLE_ALIAS') {
+                  // This is an alias to another variable
+                  const aliasedVariable = figma.variables.getVariableById(value.id);
+                  valuesByMode[mode.modeId] = {
+                    type: 'VARIABLE_ALIAS',
+                    aliasName: aliasedVariable ? aliasedVariable.name : 'Unknown Variable',
+                    aliasId: value.id
+                  };
+                } else {
+                  valuesByMode[mode.modeId] = value;
+                }
+              }
+            }
+
+            allVariables.push({
+              id: variable.id,
+              name: variable.name,
+              description: variable.description || '',
+              resolvedType: variable.resolvedType,
+              valuesByMode: valuesByMode,
+              collection: {
+                id: collection.id,
+                name: collection.name
+              },
+              remote: variable.remote || false,
+              hiddenFromPublishing: variable.hiddenFromPublishing || false
+            });
+          }
+        } catch (error) {
+          console.warn(`Failed to get variable ${variableId}:`, error);
+        }
+      }
+    }
+
+    // Filter by variable type if specified
+    if (variableType) {
+      allVariables = allVariables.filter(variable => 
+        variable.resolvedType === variableType
+      );
+    }
+
+    // Filter by variable name if specified
+    if (variableName) {
+      const searchTerm = variableName.toLowerCase();
+      allVariables = allVariables.filter(variable => 
+        variable.name.toLowerCase().includes(searchTerm) ||
+        variable.description.toLowerCase().includes(searchTerm) ||
+        variable.collection.name.toLowerCase().includes(searchTerm)
+      );
+    }
+
+    // Group spacing-related variables for easy identification
+    const spacingVariables = allVariables.filter(variable => {
+      const name = variable.name.toLowerCase();
+      return name.includes('spacing') || name.includes('padding') || 
+             name.includes('margin') || name.includes('gap') ||
+             name.includes('space') || (variable.resolvedType === 'FLOAT' && 
+             (name.includes('xs') || name.includes('sm') || name.includes('md') || 
+              name.includes('lg') || name.includes('xl')));
+    });
+
+    return {
+      message: `Found ${allVariables.length} local variables in ${collections.length} collections`,
+      totalVariables: allVariables.length,
+      totalCollections: collections.length,
+      spacingVariables: spacingVariables,
+      spacingCount: spacingVariables.length,
+      allVariables: allVariables,
+      collections: collectionInfo,
+      accessMethod: 'Plugin API (local file access)'
+    };
+
+  } catch (error) {
+    throw new Error(`Failed to get local variables: ${error.message}`);
+  }
+}
+
 async function setDefaultConnector(params) {
   const { connectorId } = params || {};
   
@@ -4092,7 +4690,7 @@ function createReaction(config) {
         type: config.easing || "EASE_OUT"
       }
     };
-  } else if (!config.transition || config.transition === "INSTANT") {
+  } else {
     // For INSTANT transitions or no transition specified, set to null
     transition = null;
   }
@@ -4221,10 +4819,15 @@ async function createPrototypeFlow(params) {
           easing: connection.easing
         });
         
-        // Add reaction to source node with proper timing and validation
+        // Add reaction to source node with proper validation
         try {
-          // Ensure node is ready for reaction assignment
-          await new Promise(resolve => setTimeout(resolve, 10));
+          // Ensure nodes are properly accessible before reaction assignment
+          if (!fromNode || !toNode) {
+            throw new Error("Source or destination node is not accessible");
+          }
+          
+          // Small delay to ensure Figma's internal state is ready
+          await new Promise(resolve => requestAnimationFrame(resolve));
           
           const currentReactions = fromNode.reactions || [];
           
@@ -4251,14 +4854,22 @@ async function createPrototypeFlow(params) {
           
           fromNode.reactions = [...currentReactions, reaction];
           
+          // Allow time for Figma to process the reaction assignment
+          await new Promise(resolve => setTimeout(resolve, 50));
+          
           // Verify the reaction was applied successfully
           const verifyReactions = fromNode.reactions || [];
           const reactionApplied = verifyReactions.some(r => 
-            r.actions && r.actions[0] && r.actions[0].destinationId === connection.toNodeId
+            r.actions && 
+            r.actions.length > 0 && 
+            r.actions[0] && 
+            r.actions[0].destinationId === connection.toNodeId &&
+            r.trigger &&
+            r.trigger.type === (connection.trigger || "ON_CLICK")
           );
           
           if (!reactionApplied) {
-            throw new Error(`Reaction verification failed - reaction may not have been applied correctly`);
+            console.warn(`Reaction verification failed for ${connection.fromNodeId} -> ${connection.toNodeId}, but continuing`);
           }
           
         } catch (error) {
@@ -4372,10 +4983,37 @@ async function createPrototypeHotspots(params) {
           )
         );
         
-        if (overlappingElements.length > 0 && !debugMode) {
-          console.warn(`Hotspot at (${hotspot.x}, ${hotspot.y}) overlaps with existing interactive elements:`, 
-            overlappingElements.map(e => e.name));
-          // Continue anyway, but log the warning
+        if (overlappingElements.length > 0) {
+          if (debugMode) {
+            console.warn(`Hotspot at (${hotspot.x}, ${hotspot.y}) overlaps with existing interactive elements:`, 
+              overlappingElements.map(e => e.name));
+          } else {
+            // In production mode, adjust hotspot position to avoid conflicts
+            let adjustedX = hotspot.x;
+            let adjustedY = hotspot.y;
+            
+            // Try shifting the hotspot slightly to avoid overlap
+            for (let attempt = 0; attempt < 5; attempt++) {
+              const testOverlap = interactiveElements.filter(element =>
+                checkHotspotOverlap(
+                  adjustedX, adjustedY, hotspot.width, hotspot.height,
+                  element.x, element.y, element.width, element.height
+                )
+              );
+              
+              if (testOverlap.length === 0) {
+                hotspot.x = adjustedX;
+                hotspot.y = adjustedY;
+                break;
+              }
+              
+              // Try small adjustments
+              adjustedX += 5;
+              adjustedY += 5;
+            }
+            
+            console.log(`Adjusted hotspot position to avoid overlap: (${hotspot.x}, ${hotspot.y})`);
+          }
         }
         
         // Create invisible rectangle for hotspot
@@ -4386,12 +5024,13 @@ async function createPrototypeHotspots(params) {
         hotspotRect.name = hotspot.label || `Hotspot to ${hotspot.targetNodeId}`;
         
         // Make it invisible but interactive (or visible in debug mode)
-        hotspotRect.fills = [];
-        hotspotRect.strokes = debugMode ? [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 }, opacity: 0.5 }] : [];
-        hotspotRect.opacity = debugMode ? 0.3 : 0.01; // More visible in debug mode
+        hotspotRect.fills = debugMode ? [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 }, opacity: 0.3 }] : [];
+        hotspotRect.strokes = debugMode ? [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 } }] : [];
+        hotspotRect.opacity = debugMode ? 0.5 : 0.05; // Higher opacity for better hit detection
         
-        // Add to frame at the BOTTOM of the layer stack to avoid blocking existing elements
-        frame.insertChild(0, hotspotRect);
+        // Add to frame at the TOP of the layer stack for better interaction
+        // This ensures hotspots can capture clicks above other elements
+        frame.appendChild(hotspotRect);
         
         // Create the prototype reaction using helper function
         const reaction = createReaction({
@@ -4402,8 +5041,8 @@ async function createPrototypeHotspots(params) {
           easing: "EASE_OUT"
         });
         
-        // Apply reaction after a brief delay to ensure node is fully created
-        await new Promise(resolve => setTimeout(resolve, 10));
+        // Apply reaction after node is properly initialized
+        await new Promise(resolve => requestAnimationFrame(resolve));
         hotspotRect.reactions = [reaction];
         
         results.push({

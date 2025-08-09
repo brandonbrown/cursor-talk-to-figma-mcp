@@ -1647,6 +1647,480 @@ server.tool(
   }
 );
 
+// Team Library Design Tokens/Variables Access (with fallback methods)
+server.tool(
+  "get_team_variables",
+  "Get variables/design tokens from team library - tries multiple access methods based on plan permissions",
+  {
+    teamId: z.string().describe("The ID of the team to get variables from"),
+    figmaToken: z.string().describe("Figma personal access token for authentication"),
+    fileKey: z.string().describe("File key containing the variables to retrieve"),
+    variableType: z.enum(["COLOR", "FLOAT", "STRING", "BOOLEAN"]).optional().describe("Filter by variable type (optional)"),
+    variableName: z.string().optional().describe("Filter variables by name (case-insensitive partial match)"),
+    usePluginApi: z.boolean().optional().default(false).describe("Use Plugin API method instead of REST API (for non-Enterprise plans)")
+  },
+  async ({ teamId, figmaToken, fileKey, variableType, variableName, usePluginApi }: any) => {
+    if (usePluginApi) {
+      // Use Plugin API method - requires the plugin to be running
+      try {
+        const result = await sendCommandToFigma("get_local_variables", {
+          variableType,
+          variableName
+        });
+        
+        return {
+          content: [{
+            type: "text",
+            text: `Found variables using Plugin API method:\n${JSON.stringify(result, null, 2)}`,
+          }],
+        };
+      } catch (error) {
+        return {
+          content: [{
+            type: "text",
+            text: `Error getting variables via Plugin API: ${error instanceof Error ? error.message : String(error)}\n\nTip: Make sure the plugin is open in Figma and try the REST API method if you have Enterprise permissions.`,
+          }],
+        };
+      }
+    }
+
+    // REST API method (requires Enterprise plan)
+    try {
+      // First get local variables from the file
+      const localResponse = await fetch(`https://api.figma.com/v1/files/${fileKey}/variables/local`, {
+        method: 'GET',
+        headers: {
+          'X-FIGMA-TOKEN': figmaToken,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!localResponse.ok) {
+        if (localResponse.status === 403) {
+          return {
+            content: [{
+              type: "text",
+              text: `Variables REST API requires Enterprise plan permissions (got 403 Forbidden).\n\nAlternative options:\n1. Use the Plugin API method: set usePluginApi=true and ensure the plugin is open in Figma\n2. Check published text/effect styles for spacing patterns using get_styles tool\n3. If you have Enterprise access, verify your token has the correct scopes (file_variables:read)\n\nFor non-Enterprise users, try:\nget_team_variables({ usePluginApi: true, ...otherParams })`,
+            }],
+          };
+        }
+        throw new Error(`Figma API error: ${localResponse.status} ${localResponse.statusText}`);
+      }
+
+      const localData = await localResponse.json() as any;
+      
+      // Get published variables as well to get complete information
+      const publishedResponse = await fetch(`https://api.figma.com/v1/files/${fileKey}/variables/published`, {
+        method: 'GET',
+        headers: {
+          'X-FIGMA-TOKEN': figmaToken,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      let publishedData: any = { meta: { variables: {}, variableCollections: {} } };
+      if (publishedResponse.ok) {
+        publishedData = await publishedResponse.json();
+      }
+
+      // Combine local and published variables
+      const allVariables = { ...localData.meta.variables, ...publishedData.meta.variables };
+      const allCollections = { ...localData.meta.variableCollections, ...publishedData.meta.variableCollections };
+      
+      // Convert to array and enrich with collection info
+      let variables = Object.entries(allVariables).map(([id, variable]: [string, any]) => {
+        const collection = allCollections[variable.variableCollectionId];
+        return {
+          id,
+          name: variable.name,
+          description: variable.description || '',
+          resolvedType: variable.resolvedType,
+          valuesByMode: variable.valuesByMode,
+          collection: {
+            id: variable.variableCollectionId,
+            name: collection?.name || 'Unknown',
+            modes: collection?.modes || []
+          },
+          remote: variable.remote || false,
+          hiddenFromPublishing: variable.hiddenFromPublishing || false
+        };
+      });
+
+      // Filter by variable type if specified
+      if (variableType) {
+        variables = variables.filter((variable: any) => 
+          variable.resolvedType === variableType
+        );
+      }
+
+      // Filter by variable name if specified
+      if (variableName) {
+        const searchTerm = variableName.toLowerCase();
+        variables = variables.filter((variable: any) => 
+          variable.name.toLowerCase().includes(searchTerm) ||
+          variable.description.toLowerCase().includes(searchTerm) ||
+          variable.collection.name.toLowerCase().includes(searchTerm)
+        );
+      }
+
+      // Group spacing-related variables for easy identification
+      const spacingVariables = variables.filter((variable: any) => {
+        const name = variable.name.toLowerCase();
+        return name.includes('spacing') || name.includes('padding') || 
+               name.includes('margin') || name.includes('gap') ||
+               name.includes('space') || (variable.resolvedType === 'FLOAT' && 
+               (name.includes('xs') || name.includes('sm') || name.includes('md') || 
+                name.includes('lg') || name.includes('xl')));
+      });
+
+      return {
+        content: [{
+          type: "text",
+          text: `Found ${variables.length} variables from team library file using REST API.\n\nSpacing-related variables (${spacingVariables.length}):\n${JSON.stringify(spacingVariables, null, 2)}\n\nAll variables:\n${JSON.stringify(variables.slice(0, 20), null, 2)}${variables.length > 20 ? `\n\n... and ${variables.length - 20} more variables` : ''}`,
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{
+          type: "text",
+          text: `Error getting team variables via REST API: ${error instanceof Error ? error.message : String(error)}\n\nFor non-Enterprise plans, try:\nget_team_variables({ usePluginApi: true, ...otherParams })`,
+        }],
+      };
+    }
+  }
+);
+
+// Apply Design Tokens to Spacing Properties (with variable binding support)
+server.tool(
+  "apply_spacing_token",
+  "Apply design token variables to spacing properties with proper variable binding - creates live connections to design tokens",
+  {
+    nodeIds: z.array(z.string()).describe("Array of node IDs to apply spacing tokens to"),
+    spacingType: z.enum(["padding", "itemSpacing", "gap"]).describe("Type of spacing to apply - 'padding' for internal spacing, 'itemSpacing' for auto-layout gap, 'gap' for grid gap"),
+    tokenValue: z.number().optional().describe("The numeric value from the design token (used as fallback if variable binding fails)"),
+    tokenName: z.string().optional().describe("Name of the variable to bind (searches local variables by name)"),
+    variableId: z.string().optional().describe("Direct variable ID to bind (more reliable than name search)"),
+    tokenId: z.string().optional().describe("Alternative parameter name for variable ID"),
+    sides: z.array(z.enum(["top", "right", "bottom", "left", "all"])).optional().default(["all"]).describe("Which sides to apply padding to (only relevant for padding type)"),
+    bindVariable: z.boolean().optional().default(true).describe("Whether to bind the variable reference (true) or apply raw value (false)")
+  },
+  async ({ nodeIds, spacingType, tokenValue, tokenName, variableId, tokenId, sides, bindVariable }: any) => {
+    try {
+      const results = [];
+      
+      for (const nodeId of nodeIds) {
+        const result = await sendCommandToFigma("apply_spacing_token", {
+          nodeId,
+          spacingType,
+          tokenValue,
+          tokenName,
+          variableId: variableId || tokenId,
+          tokenId,
+          sides,
+          bindVariable
+        });
+        results.push(result);
+      }
+
+      const bindingInfo = results.length > 0 && results[0].bindingMethod === "variable binding" 
+        ? " (variable bound)" 
+        : " (direct value)";
+      
+      const tokenLabel = tokenName || variableId || tokenId || 'spacing token';
+
+      return {
+        content: [{
+          type: "text",
+          text: `Applied ${tokenLabel}${bindingInfo} as ${spacingType} to ${nodeIds.length} nodes:\n${JSON.stringify(results, null, 2)}`,
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{
+          type: "text",
+          text: `Error applying spacing token: ${error instanceof Error ? error.message : String(error)}`,
+        }],
+      };
+    }
+  }
+);
+
+// Bind Spacing Variable by Name (convenience tool)
+server.tool(
+  "bind_spacing_variable",
+  "Convenience tool to bind spacing variables to nodes by name - automatically finds and binds the variable",
+  {
+    nodeIds: z.array(z.string()).describe("Array of node IDs to bind spacing variables to"),
+    spacingType: z.enum(["padding", "itemSpacing", "gap"]).describe("Type of spacing to apply"),
+    variableName: z.string().describe("Name of the spacing variable to find and bind (e.g., 'spacing-md', 'padding-large')"),
+    sides: z.array(z.enum(["top", "right", "bottom", "left", "all"])).optional().default(["all"]).describe("Which sides to apply padding to (only relevant for padding type)")
+  },
+  async ({ nodeIds, spacingType, variableName, sides }: any) => {
+    try {
+      // First get the variables to find the one we need
+      const variablesResult = await sendCommandToFigma("get_local_variables", {
+        variableName: variableName
+      });
+
+      // Find spacing variable that matches the name
+      const variables = variablesResult as any;
+      const matchingVariable = variables.spacingVariables?.find((v: any) => 
+        v.name.toLowerCase() === variableName.toLowerCase() ||
+        v.name.toLowerCase().includes(variableName.toLowerCase())
+      ) || variables.allVariables?.find((v: any) => 
+        v.name.toLowerCase() === variableName.toLowerCase()
+      );
+
+      if (!matchingVariable) {
+        return {
+          content: [{
+            type: "text",
+            text: `Variable "${variableName}" not found. Available spacing variables:\n${JSON.stringify(variables.spacingVariables?.map((v: any) => ({ name: v.name, id: v.id })) || [], null, 2)}`,
+          }],
+        };
+      }
+
+      // Get the actual numeric value for the first mode (for fallback)
+      const firstModeValue = Object.values(matchingVariable.valuesByMode || {})[0] as number;
+
+      // Apply the variable binding
+      const results = [];
+      for (const nodeId of nodeIds) {
+        const result = await sendCommandToFigma("apply_spacing_token", {
+          nodeId,
+          spacingType,
+          tokenValue: firstModeValue,
+          tokenName: matchingVariable.name,
+          variableId: matchingVariable.id,
+          sides,
+          bindVariable: true
+        });
+        results.push(result);
+      }
+
+      return {
+        content: [{
+          type: "text",
+          text: `Successfully bound variable "${matchingVariable.name}" (${matchingVariable.id}) to ${nodeIds.length} nodes:\n${JSON.stringify(results, null, 2)}`,
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{
+          type: "text",
+          text: `Error binding spacing variable: ${error instanceof Error ? error.message : String(error)}`,
+        }],
+      };
+    }
+  }
+);
+
+// Apply Color Variables to Fill/Stroke Properties (with variable binding support)  
+server.tool(
+  "apply_color_token",
+  "Apply color variables to fill or stroke properties with proper variable binding - creates live connections to color tokens",
+  {
+    nodeIds: z.array(z.string()).describe("Array of node IDs to apply color tokens to"),
+    colorProperty: z.enum(["fills", "strokes"]).optional().default("fills").describe("Property to apply color to - 'fills' for background colors, 'strokes' for border colors"),
+    tokenName: z.string().optional().describe("Name of the color variable to bind (searches local variables by name)"),
+    variableId: z.string().optional().describe("Direct variable ID to bind (more reliable than name search)"),
+    tokenId: z.string().optional().describe("Alternative parameter name for variable ID"),
+    fillIndex: z.number().optional().default(0).describe("Index of the fill/stroke to replace (0 = first fill, 1 = second fill, etc.)"),
+    bindVariable: z.boolean().optional().default(true).describe("Whether to bind the variable reference (true) or apply raw value (false)")
+  },
+  async ({ nodeIds, colorProperty, tokenName, variableId, tokenId, fillIndex, bindVariable }: any) => {
+    try {
+      const result = await sendCommandToFigma("apply_color_token", {
+        nodeIds,
+        colorProperty,
+        tokenName,
+        variableId: variableId || tokenId,
+        tokenId,
+        fillIndex,
+        bindVariable
+      });
+
+      const colorResult = result as any;
+      const successCount = colorResult.successCount || 0;
+      const bindingInfo = colorResult.results?.length > 0 && colorResult.results[0].bindingMethod === "variable binding" 
+        ? " (variable bound)" 
+        : " (direct value)";
+      
+      const tokenLabel = tokenName || variableId || tokenId || 'color token';
+
+      return {
+        content: [{
+          type: "text",
+          text: `Applied ${tokenLabel}${bindingInfo} to ${colorProperty} of ${successCount}/${nodeIds.length} nodes:\n${JSON.stringify(colorResult, null, 2)}`,
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{
+          type: "text",
+          text: `Error applying color token: ${error instanceof Error ? error.message : String(error)}`,
+        }],
+      };
+    }
+  }
+);
+
+// Bind Color Variable by Name (convenience tool for backgrounds)
+server.tool(
+  "bind_color_variable",
+  "Convenience tool to bind color variables to node fills/strokes by name - automatically finds and binds the variable",
+  {
+    nodeIds: z.array(z.string()).describe("Array of node IDs to bind color variables to"),
+    colorProperty: z.enum(["fills", "strokes"]).optional().default("fills").describe("Property to apply color to"),
+    variableName: z.string().describe("Name of the color variable to find and bind (e.g., 'primary-color', 'background-light')"),
+    fillIndex: z.number().optional().default(0).describe("Index of the fill/stroke to replace")
+  },
+  async ({ nodeIds, colorProperty, variableName, fillIndex }: any) => {
+    try {
+      // First get the variables to find the one we need
+      const variablesResult = await sendCommandToFigma("get_local_variables", {
+        variableType: "COLOR",
+        variableName: variableName
+      });
+
+      // Find color variable that matches the name
+      const variables = variablesResult as any;
+      const matchingVariable = variables.allVariables?.find((v: any) => 
+        v.resolvedType === 'COLOR' && (
+          v.name.toLowerCase() === variableName.toLowerCase() ||
+          v.name.toLowerCase().includes(variableName.toLowerCase())
+        )
+      );
+
+      if (!matchingVariable) {
+        const colorVariables = variables.allVariables?.filter((v: any) => v.resolvedType === 'COLOR') || [];
+        return {
+          content: [{
+            type: "text",
+            text: `Color variable "${variableName}" not found. Available color variables:\n${JSON.stringify(colorVariables.map((v: any) => ({ name: v.name, id: v.id })), null, 2)}`,
+          }],
+        };
+      }
+
+      // Apply the color variable binding
+      const result = await sendCommandToFigma("apply_color_token", {
+        nodeIds,
+        colorProperty,
+        tokenName: matchingVariable.name,
+        variableId: matchingVariable.id,
+        fillIndex,
+        bindVariable: true
+      });
+
+      return {
+        content: [{
+          type: "text",
+          text: `Successfully bound color variable "${matchingVariable.name}" (${matchingVariable.id}) to ${colorProperty} of ${(result as any).successCount}/${nodeIds.length} nodes:\n${JSON.stringify(result, null, 2)}`,
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{
+          type: "text",
+          text: `Error binding color variable: ${error instanceof Error ? error.message : String(error)}`,
+        }],
+      };
+    }
+  }
+);
+
+// Analyze Published Styles for Spacing Patterns (fallback method)
+server.tool(
+  "analyze_spacing_styles",
+  "Analyze published text and effect styles to identify spacing patterns - useful fallback when variables API is unavailable",
+  {
+    figmaToken: z.string().describe("Figma personal access token for authentication"),
+    fileKey: z.string().describe("File key to analyze styles from"),
+    styleType: z.enum(["text", "effect", "both"]).optional().default("both").describe("Type of styles to analyze for spacing patterns")
+  },
+  async ({ figmaToken, fileKey, styleType }: any) => {
+    try {
+      const response = await fetch(`https://api.figma.com/v1/files/${fileKey}/styles`, {
+        method: 'GET',
+        headers: {
+          'X-FIGMA-TOKEN': figmaToken,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Figma API error: ${response.status} ${response.statusText}`);
+      }
+
+      const data = await response.json() as any;
+      const styles = data.meta?.styles || [];
+      
+      let relevantStyles = styles;
+      
+      // Filter by style type if specified
+      if (styleType !== "both") {
+        relevantStyles = styles.filter((style: any) => {
+          if (styleType === "text") return style.style_type === "TEXT";
+          if (styleType === "effect") return style.style_type === "EFFECT";
+          return true;
+        });
+      }
+
+      // Look for spacing-related patterns in style names and descriptions
+      const spacingStyles = relevantStyles.filter((style: any) => {
+        const name = (style.name || '').toLowerCase();
+        const description = (style.description || '').toLowerCase();
+        
+        return name.includes('spacing') || name.includes('padding') || 
+               name.includes('margin') || name.includes('gap') ||
+               name.includes('space') || description.includes('spacing') ||
+               description.includes('padding') || description.includes('margin') ||
+               // Check for size indicators that might represent spacing
+               name.includes('xs') || name.includes('sm') || name.includes('md') || 
+               name.includes('lg') || name.includes('xl') || name.includes('xxl') ||
+               // Check for numeric spacing patterns
+               /\d+px|\d+pt|\d+rem/.test(name) || /\d+px|\d+pt|\d+rem/.test(description);
+      });
+
+      // Analyze text styles for line spacing, letter spacing patterns
+      const textSpacingAnalysis = relevantStyles
+        .filter((style: any) => style.style_type === "TEXT")
+        .map((style: any) => ({
+          id: style.key,
+          name: style.name,
+          description: style.description,
+          // Note: Actual spacing values would need to be fetched from the style details
+          // This is a pattern analysis based on naming conventions
+          possibleSpacingValues: extractSpacingValues(style.name, style.description)
+        }))
+        .filter((analysis: any) => analysis.possibleSpacingValues.length > 0);
+
+      // Simple function to extract numeric values that might represent spacing
+      function extractSpacingValues(name: string, description: string): number[] {
+        const text = `${name} ${description}`.toLowerCase();
+        const matches = text.match(/(\d+)(?:px|pt|rem|em)?/g) || [];
+        return matches.map(match => parseInt(match.match(/\d+/)?.[0] || '0', 10))
+                     .filter(num => num > 0 && num <= 200) // Reasonable spacing range
+                     .sort((a, b) => a - b);
+      }
+
+      return {
+        content: [{
+          type: "text",
+          text: `Analyzed ${styles.length} published styles from file.\n\nSpacing-related styles found (${spacingStyles.length}):\n${JSON.stringify(spacingStyles.slice(0, 10), null, 2)}\n\nText spacing analysis (${textSpacingAnalysis.length} styles with potential spacing values):\n${JSON.stringify(textSpacingAnalysis, null, 2)}\n\nNote: This is a pattern-based analysis. For precise spacing values, use the variables API or extract specific style properties.`,
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{
+          type: "text",
+          text: `Error analyzing spacing styles: ${error instanceof Error ? error.message : String(error)}`,
+        }],
+      };
+    }
+  }
+);
+
 // Quick Prototype Tool - Creates prototype connections without manual connector setup
 server.tool(
   "create_prototype_flow",
@@ -3224,6 +3698,9 @@ type FigmaCommand =
   | "set_axis_align"
   | "set_layout_sizing"
   | "set_item_spacing"
+  | "apply_spacing_token"
+  | "apply_color_token"
+  | "get_local_variables"
   | "get_reactions"
   | "set_default_connector"
   | "create_connections"
